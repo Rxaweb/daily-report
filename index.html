@@ -2100,8 +2100,32 @@ Error generating stack: `+n.message+`
       .drc-btn-danger{display:block;width:100%;min-height:2.75rem;border:1px solid var(--danger);border-radius:6px;background:transparent;color:var(--danger);font:inherit;font-size:.9375rem;font-weight:700;cursor:pointer}
       .drc-btn-secondary:disabled,.drc-btn-danger:disabled{opacity:.6;cursor:not-allowed}
       .drc-toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(1rem + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));z-index:80;max-width:min(24rem,92vw);padding:.7rem 1rem;border-radius:6px;background:#141410;color:#fff;border:1px solid #22c55e88;box-shadow:0 18px 40px -18px #000c;font-size:.875rem;font-weight:700;text-align:center}
+      .drc-row-lock{display:flex;flex-shrink:0;align-items:center;color:var(--accent)}
+      /* Cloud PIN gate: premium keypad in the active template */
+      .drc-pin-overlay{z-index:90}
+      .drc-pin-card{text-align:center;padding:1.5rem 1.1rem 1.35rem}
+      .drc-pin-icon{position:relative;z-index:10;display:flex;height:3.6rem;width:3.6rem;margin:0 auto .95rem;align-items:center;justify-content:center;border-radius:10px}
+      .drc-pin-title{position:relative;z-index:10;font-size:1.35rem;font-weight:800;line-height:1.15;letter-spacing:-.02em}
+      .drc-pin-sub{position:relative;z-index:10;margin-top:.4rem;font-size:.875rem;line-height:1.45;color:var(--dim)}
+      .drc-pin-dots{position:relative;z-index:10;display:flex;justify-content:center;gap:.75rem;margin:1.45rem 0 .35rem;min-height:1rem}
+      .drc-pin-dot{height:.9rem;width:.9rem;border-radius:9999px;border:2px solid color-mix(in srgb,var(--accent) 55%,var(--border));background:transparent;transition:transform .16s ease,background .16s ease,border-color .16s ease,box-shadow .16s ease}
+      .drc-pin-dot.on{border-color:transparent;background:linear-gradient(135deg,#ffe97a,#ffd60a 55%,#f5b301);box-shadow:0 0 14px #f5c51888;transform:scale(1.14)}
+      .drc-pin-dots.is-ok .drc-pin-dot{border-color:transparent;background:#22c55e;box-shadow:0 0 14px #22c55e88}
+      .drc-pin-dots.is-shake{animation:drc-pin-shake .42s ease}
+      @keyframes drc-pin-shake{0%,100%{transform:translateX(0)}18%{transform:translateX(-9px)}36%{transform:translateX(8px)}54%{transform:translateX(-6px)}72%{transform:translateX(5px)}88%{transform:translateX(-2px)}}
+      .drc-pin-msg{position:relative;z-index:10;min-height:1.35rem;margin-top:.55rem;font-size:.8125rem;font-weight:700;line-height:1.4;color:var(--dim)}
+      .drc-pin-msg.is-err{color:var(--danger)}
+      .drc-pin-msg.is-ok{color:var(--accent-ink)}
+      .drc-keypad{position:relative;z-index:10;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.65rem;max-width:19.5rem;margin:1.05rem auto 0}
+      .drc-key{display:flex;min-height:3.65rem;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:8px;background:color-mix(in srgb,var(--surface) 90%,transparent);color:var(--text);font:inherit;font-size:1.4rem;font-weight:700;cursor:pointer;box-shadow:inset 0 1px 0 #ffffff2e,0 10px 22px -18px #000;transition:transform .12s ease,background .12s ease,border-color .12s ease}
+      .drc-key:hover{border-color:color-mix(in srgb,var(--accent) 65%,var(--border))}
+      .drc-key:active{transform:scale(.95);background:color-mix(in srgb,var(--accent) 22%,var(--surface))}
+      .drc-key:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+      .drc-key:disabled{opacity:.42;cursor:not-allowed;transform:none}
+      .drc-key-utility{font-size:.8125rem;font-weight:700;color:var(--dim)}
       @media (max-width:480px){.drc-pill{padding:.3rem .45rem;font-size:.68rem;margin-right:.35rem}}
-      @media (prefers-reduced-motion:reduce){.drc-pill .drc-dot{animation:none}}
+      @media (max-height:640px){.drc-key{min-height:3.1rem}.drc-pin-card{padding-top:1.1rem}.drc-pin-dots{margin-top:1rem}}
+      @media (prefers-reduced-motion:reduce){.drc-pill .drc-dot{animation:none}.drc-pin-dots.is-shake{animation:none}.drc-key,.drc-pin-dot{transition:none}}
     </style>
     <script>
     /* Cloud data panel: Menu -> Setting -> Cloud data.
@@ -2111,6 +2135,8 @@ Error generating stack: `+n.message+`
     (function () {
       "use strict";
       var overlay = null;
+      var pinOverlay = null;
+      var pinState = null;
       var settingAside = null;
       var busy = false;
 
@@ -2201,6 +2227,550 @@ Error generating stack: `+n.message+`
         if (el && el.textContent !== text) el.textContent = text;
       }
 
+      /* ---- Cloud PIN gate ----
+         The preset PIN is stored only as a PBKDF2 hash below.
+         A changed PIN replaces it with a fresh salted hash in
+         localStorage; the plain PIN is never stored or shown. */
+      var PIN_LENGTH = 5;
+      var PIN_MAX_FAILS = 5;
+      var PIN_LOCK_MS = 60000;
+      var PIN_ITERATIONS = 120000;
+      var PIN_STORE_KEY = "daily-report-cloud-pin-v1";
+      var PIN_LOCK_KEY = "daily-report-cloud-pin-lock-v1";
+      var PRESET_PIN_SALT =
+        "64722d636c6f75642d70696e2d76312d7072657365742d73616c74";
+      var PRESET_PIN_HASH =
+        "481360c7ceb277cbb077eb650af7dc9d723d03545af276f6be378644a56b1a6c";
+
+      function lockSvg(size) {
+        return '<svg width="' + size + '" height="' + size +
+          '" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+          'stroke-width="2.2" stroke-linecap="round" ' +
+          'stroke-linejoin="round" aria-hidden="true">' +
+          '<rect x="4" y="11" width="16" height="10" rx="2"/>' +
+          '<path d="M8 11V7a4 4 0 0 1 8 0v4"/>' +
+          '<circle cx="12" cy="16" r="1.4" fill="currentColor" stroke="none"/></svg>';
+      }
+      function hexToBytes(hex) {
+        var bytes = new Uint8Array(hex.length / 2);
+        for (var i = 0; i < bytes.length; i++) {
+          bytes[i] = parseInt(hex.substr(i * 2, 2), 16);
+        }
+        return bytes;
+      }
+      function bytesToHex(bytes) {
+        var out = "";
+        for (var i = 0; i < bytes.length; i++) {
+          out += ("0" + bytes[i].toString(16)).slice(-2);
+        }
+        return out;
+      }
+      function derivePinHash(pin, saltHex, iterations) {
+        if (!window.crypto || !window.crypto.subtle) {
+          return Promise.reject(new Error(
+            "PIN check needs a secure connection. Open the web over HTTPS."));
+        }
+        return window.crypto.subtle.importKey(
+          "raw", new TextEncoder().encode(pin), "PBKDF2", false,
+          ["deriveBits"]
+        ).then(function (key) {
+          return window.crypto.subtle.deriveBits({
+            name: "PBKDF2",
+            salt: hexToBytes(saltHex),
+            iterations: iterations,
+            hash: "SHA-256"
+          }, key, 256);
+        }).then(function (bits) {
+          return bytesToHex(new Uint8Array(bits));
+        });
+      }
+      function storedPinRecord() {
+        try {
+          var raw = window.localStorage.getItem(PIN_STORE_KEY);
+          if (!raw) return null;
+          var rec = JSON.parse(raw);
+          if (rec && /^[0-9a-f]+$/i.test(rec.salt || "") &&
+              /^[0-9a-f]{64}$/i.test(rec.hash || "")) {
+            return {
+              salt: rec.salt,
+              hash: rec.hash.toLowerCase(),
+              iterations: rec.iterations || PIN_ITERATIONS
+            };
+          }
+        } catch (e) {}
+        return null;
+      }
+      function pinRecord() {
+        return storedPinRecord() || {
+          salt: PRESET_PIN_SALT,
+          hash: PRESET_PIN_HASH,
+          iterations: PIN_ITERATIONS
+        };
+      }
+      function verifyPin(pin) {
+        var rec = pinRecord();
+        return derivePinHash(pin, rec.salt, rec.iterations)
+          .then(function (hash) {
+            var diff = hash.length ^ rec.hash.length;
+            var len = Math.min(hash.length, rec.hash.length);
+            for (var i = 0; i < len; i++) {
+              diff |= hash.charCodeAt(i) ^ rec.hash.charCodeAt(i);
+            }
+            return diff === 0;
+          });
+      }
+      function saveNewPin(pin) {
+        var saltBytes = new Uint8Array(16);
+        window.crypto.getRandomValues(saltBytes);
+        var salt = bytesToHex(saltBytes);
+        return derivePinHash(pin, salt, PIN_ITERATIONS)
+          .then(function (hash) {
+            window.localStorage.setItem(PIN_STORE_KEY, JSON.stringify({
+              salt: salt, hash: hash, iterations: PIN_ITERATIONS
+            }));
+          });
+      }
+      function pinLockState() {
+        var state = { fails: 0, until: 0 };
+        try {
+          var raw = window.localStorage.getItem(PIN_LOCK_KEY);
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            state.fails = parsed.fails || 0;
+            state.until = parsed.until || 0;
+          }
+        } catch (e) {}
+        if (state.until && state.until <= Date.now()) {
+          state = { fails: 0, until: 0 };
+          savePinLockState(state);
+        }
+        return state;
+      }
+      function savePinLockState(state) {
+        try {
+          window.localStorage.setItem(PIN_LOCK_KEY, JSON.stringify(state));
+        } catch (e) {}
+      }
+      function registerPinFail() {
+        var state = pinLockState();
+        state.fails += 1;
+        if (state.fails >= PIN_MAX_FAILS) {
+          state.until = Date.now() + PIN_LOCK_MS;
+          state.fails = 0;
+        }
+        savePinLockState(state);
+        return state;
+      }
+      function clearPinFails() {
+        savePinLockState({ fails: 0, until: 0 });
+      }
+
+      function pinCopy() {
+        if (!pinState) return { title: "Enter PIN", sub: "" };
+        if (pinState.mode === "change") {
+          if (pinState.step === "current") {
+            return { title: "Current PIN",
+              sub: "Enter your current 5-digit PIN to change it." };
+          }
+          if (pinState.step === "new") {
+            return { title: "New PIN",
+              sub: "Choose a new 5-digit PIN for Cloud data." };
+          }
+          return { title: "Confirm new PIN",
+            sub: "Enter the new PIN one more time." };
+        }
+        return { title: "Enter PIN",
+          sub: "Cloud data is PIN protected. Enter your 5-digit PIN." };
+      }
+      function buildPinOverlay() {
+        var change = pinState && pinState.mode === "change";
+        var keys = "";
+        var digits = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+        for (var i = 0; i < digits.length; i++) {
+          keys += '<button type="button" class="drc-key" data-drc-pin-key="' +
+            digits[i] + '" aria-label="PIN digit ' + digits[i] + '">' +
+            digits[i] + '</button>';
+        }
+        keys += '<button type="button" class="drc-key drc-key-utility" ' +
+          'data-drc-pin-clear aria-label="Clear PIN">Clear</button>' +
+          '<button type="button" class="drc-key" data-drc-pin-key="0" ' +
+          'aria-label="PIN digit 0">0</button>' +
+          '<button type="button" class="drc-key drc-key-utility" ' +
+          'data-drc-pin-backspace aria-label="Delete last PIN digit">' +
+          '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 5H9l-6 7 6 7h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1Z"/><path d="m12 9.5 5 5m0-5-5 5"/></svg>' +
+          '</button>';
+        var dots = "";
+        for (var d = 0; d < PIN_LENGTH; d++) {
+          dots += '<span class="drc-pin-dot" aria-hidden="true"></span>';
+        }
+        var el = document.createElement("div");
+        el.className = "drp-overlay drc-pin-overlay";
+        el.setAttribute("role", "dialog");
+        el.setAttribute("aria-modal", "true");
+        el.setAttribute("aria-label", change ? "Change Cloud PIN" : "Cloud data PIN");
+        el.innerHTML =
+          '<div class="menu-backdrop" data-drc-pin-backdrop aria-hidden="true" ' +
+            'style="position:absolute;inset:0"></div>' +
+          '<aside class="menu-panel drp-aside menu-drawer">' +
+            '<div class="drp-head" style="padding-top:calc(env(safe-area-inset-top, 0px) + 1.25rem)">' +
+              '<button type="button" class="drp-icon-btn" data-drc-pin-back aria-label="' +
+                (change ? "Back to Cloud data" : "Back to Setting") + '">' +
+                '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>' +
+              '</button>' +
+              '<div class="drp-head-text">' +
+                '<h2 class="drp-title">Cloud data</h2>' +
+                '<p class="drp-subtitle">' +
+                  (change ? "Change PIN" : "PIN required") + '</p>' +
+              '</div>' +
+              '<button type="button" class="drp-icon-btn" data-drc-pin-close aria-label="Close PIN">' +
+                '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>' +
+              '</button>' +
+            '</div>' +
+            '<div class="drp-body">' +
+              '<section class="settings-scale drp-card drc-pin-card page-pop page-pop-1" aria-label="PIN keypad">' +
+                '<span class="btn-cool drc-pin-icon" aria-hidden="true">' +
+                  lockSvg(28) + '</span>' +
+                '<h3 class="drc-pin-title" data-drc-pin-title></h3>' +
+                '<p class="drc-pin-sub" data-drc-pin-sub></p>' +
+                '<div class="drc-pin-dots" data-drc-pin-dots role="status" ' +
+                  'aria-label="PIN, 0 of ' + PIN_LENGTH + ' digits entered">' +
+                  dots + '</div>' +
+                '<p class="drc-pin-msg" data-drc-pin-msg role="status" ' +
+                  'aria-live="polite"></p>' +
+                '<div class="drc-keypad">' + keys + '</div>' +
+              '</section>' +
+            '</div>' +
+          '</aside>';
+        return el;
+      }
+      function pinLockedSeconds() {
+        var until = pinLockState().until;
+        return until > Date.now()
+          ? Math.ceil((until - Date.now()) / 1000) : 0;
+      }
+      function renderPin(message, kind) {
+        if (!pinOverlay || !pinState) return;
+        var copy = pinCopy();
+        setText(pinOverlay.querySelector("[data-drc-pin-title]"), copy.title);
+        setText(pinOverlay.querySelector("[data-drc-pin-sub]"), copy.sub);
+        var dotsWrap = pinOverlay.querySelector("[data-drc-pin-dots]");
+        var dots = dotsWrap.querySelectorAll(".drc-pin-dot");
+        for (var i = 0; i < dots.length; i++) {
+          dots[i].classList.toggle("on", i < pinState.entry.length);
+        }
+        dotsWrap.setAttribute("aria-label", "PIN, " +
+          pinState.entry.length + " of " + PIN_LENGTH + " digits entered");
+        var msg = pinOverlay.querySelector("[data-drc-pin-msg]");
+        var locked = pinLockedSeconds();
+        var text = message;
+        var msgKind = kind || "";
+        if (locked > 0 && pinState.step !== "new" &&
+            pinState.step !== "confirm") {
+          text = "Too many wrong tries. Wait " + locked +
+            (locked === 1 ? " second." : " seconds.");
+          msgKind = "err";
+        }
+        if (msg) {
+          msg.textContent = text || "";
+          msg.className = "drc-pin-msg" +
+            (msgKind ? " is-" + msgKind : "");
+        }
+        var disabled = locked > 0 && pinState.step !== "new" &&
+          pinState.step !== "confirm" || pinState.verifying;
+        var keys = pinOverlay.querySelectorAll(
+          "[data-drc-pin-key],[data-drc-pin-clear],[data-drc-pin-backspace]");
+        for (var k = 0; k < keys.length; k++) keys[k].disabled = !!disabled;
+      }
+      function startPinLockTicker() {
+        stopPinLockTicker();
+        if (!pinState) return;
+        pinState.timer = window.setInterval(function () {
+          if (!pinOverlay || !pinState) { stopPinLockTicker(); return; }
+          if (pinLockedSeconds() > 0) {
+            renderPin();
+          } else {
+            stopPinLockTicker();
+            renderPin("You can try again now.", "ok");
+          }
+        }, 500);
+      }
+      function stopPinLockTicker() {
+        if (pinState && pinState.timer) {
+          window.clearInterval(pinState.timer);
+          pinState.timer = null;
+        }
+      }
+      function shakePin(message) {
+        if (!pinOverlay) return;
+        var dots = pinOverlay.querySelector("[data-drc-pin-dots]");
+        dots.classList.remove("is-shake");
+        void dots.offsetWidth;
+        dots.classList.add("is-shake");
+        renderPin(message, "err");
+        window.setTimeout(function () {
+          if (dots) dots.classList.remove("is-shake");
+        }, 460);
+      }
+      function resetPinEntry(step) {
+        if (!pinState) return;
+        pinState.entry = "";
+        pinState.verifying = false;
+        if (step) pinState.step = step;
+      }
+      function pinFail(message) {
+        var state = registerPinFail();
+        resetPinEntry();
+        if (state.until > Date.now()) {
+          shakePin(message);
+          renderPin();
+          startPinLockTicker();
+        } else {
+          var left = PIN_MAX_FAILS - state.fails;
+          shakePin(message + " " + left +
+            (left === 1 ? " try left." : " tries left."));
+        }
+      }
+      function submitPin() {
+        if (!pinState || pinState.entry.length !== PIN_LENGTH ||
+            pinState.verifying) return;
+        var entry = pinState.entry;
+        if (pinState.mode === "change" && pinState.step === "new") {
+          if (entry === pinState.currentPin) {
+            resetPinEntry("new");
+            shakePin("New PIN is the same as the current PIN.");
+            return;
+          }
+          pinState.newPin = entry;
+          resetPinEntry("confirm");
+          renderPin("Good. Confirm the new PIN.", "ok");
+          return;
+        }
+        if (pinState.mode === "change" && pinState.step === "confirm") {
+          if (entry !== pinState.newPin) {
+            pinState.newPin = "";
+            resetPinEntry("new");
+            shakePin("PINs do not match. Choose the new PIN again.");
+            return;
+          }
+          pinState.verifying = true;
+          renderPin("Saving new PIN…", "ok");
+          saveNewPin(entry).then(function () {
+            clearPinFails();
+            finishPinChange();
+          }).catch(function (err) {
+            resetPinEntry("new");
+            pinState.newPin = "";
+            shakePin(err.message || "Could not save the new PIN.");
+          });
+          return;
+        }
+        if (pinLockedSeconds() > 0) {
+          resetPinEntry();
+          renderPin();
+          startPinLockTicker();
+          return;
+        }
+        pinState.verifying = true;
+        renderPin("Checking…");
+        verifyPin(entry).then(function (ok) {
+          if (!pinState || !pinOverlay) return;
+          if (!ok) {
+            pinFail("Wrong PIN.");
+            return;
+          }
+          clearPinFails();
+          var dots = pinOverlay.querySelector("[data-drc-pin-dots]");
+          if (dots) dots.classList.add("is-ok");
+          if (pinState.mode === "change") {
+            pinState.currentPin = entry;
+            window.setTimeout(function () {
+              if (!pinState) return;
+              if (dots) dots.classList.remove("is-ok");
+              resetPinEntry("new");
+              renderPin("Current PIN correct.", "ok");
+            }, reducedMotion() ? 0 : 260);
+          } else {
+            renderPin("PIN correct. Opening Cloud data…", "ok");
+            window.setTimeout(openCloudAfterPin,
+              reducedMotion() ? 0 : 300);
+          }
+        }).catch(function (err) {
+          resetPinEntry();
+          shakePin(err.message || "PIN check failed. Try again.");
+        });
+      }
+      function pinPress(digit) {
+        if (!pinState || pinState.verifying) return;
+        if (pinLockedSeconds() > 0 && pinState.step !== "new" &&
+            pinState.step !== "confirm") {
+          renderPin();
+          startPinLockTicker();
+          return;
+        }
+        if (pinState.entry.length >= PIN_LENGTH) return;
+        pinState.entry += digit;
+        renderPin();
+        if (pinState.entry.length === PIN_LENGTH) {
+          window.setTimeout(submitPin, reducedMotion() ? 0 : 140);
+        }
+      }
+      function removePinOverlay(done) {
+        stopPinLockTicker();
+        if (!pinOverlay) {
+          pinState = null;
+          if (done) done();
+          return;
+        }
+        var el = pinOverlay;
+        pinOverlay = null;
+        pinState = null;
+        var aside = el.querySelector("aside");
+        if (aside) {
+          aside.classList.remove("menu-drawer");
+          aside.classList.add("menu-drawer-out");
+        }
+        var backdrop = el.querySelector("[data-drc-pin-backdrop]");
+        if (backdrop) backdrop.classList.add("menu-backdrop-out");
+        window.setTimeout(function () {
+          if (el.parentNode) el.parentNode.removeChild(el);
+          if (done) done();
+        }, slideMs());
+      }
+      function wirePinOverlay(el) {
+        el.querySelector("[data-drc-pin-back]")
+          .addEventListener("click", pinBack);
+        el.querySelector("[data-drc-pin-close]")
+          .addEventListener("click", pinClose);
+        el.querySelector("[data-drc-pin-backdrop]")
+          .addEventListener("click", pinClose);
+        el.addEventListener("keydown", function (e) {
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            pinBack();
+          } else if (/^[0-9]$/.test(e.key)) {
+            e.preventDefault();
+            pinPress(e.key);
+          } else if (e.key === "Backspace") {
+            e.preventDefault();
+            pinBackspace();
+          }
+        });
+        var keys = el.querySelectorAll("[data-drc-pin-key]");
+        for (var i = 0; i < keys.length; i++) {
+          keys[i].addEventListener("click", function () {
+            pinPress(this.getAttribute("data-drc-pin-key"));
+          });
+        }
+        el.querySelector("[data-drc-pin-clear]")
+          .addEventListener("click", function () {
+            if (!pinState || pinState.verifying) return;
+            pinState.entry = "";
+            renderPin();
+          });
+        el.querySelector("[data-drc-pin-backspace]")
+          .addEventListener("click", pinBackspace);
+      }
+      function pinBackspace() {
+        if (!pinState || pinState.verifying) return;
+        pinState.entry = pinState.entry.slice(0, -1);
+        renderPin();
+      }
+      function showPinOverlay(mode, step) {
+        pinState = {
+          mode: mode, step: step, entry: "", verifying: false,
+          currentPin: "", newPin: "", timer: null
+        };
+        pinOverlay = buildPinOverlay();
+        wirePinOverlay(pinOverlay);
+        document.body.appendChild(pinOverlay);
+        renderPin();
+        if (pinLockedSeconds() > 0 && step !== "new" &&
+            step !== "confirm") {
+          startPinLockTicker();
+        }
+        var firstKey = pinOverlay.querySelector("[data-drc-pin-key='1']");
+        var back = pinOverlay.querySelector("[data-drc-pin-back]");
+        if (firstKey && !firstKey.disabled) firstKey.focus();
+        else if (back) back.focus();
+      }
+      function pinBack() {
+        if (busy || !pinState) return;
+        var change = pinState.mode === "change";
+        busy = true;
+        removePinOverlay(function () {
+          busy = false;
+          if (change) {
+            var btn = overlay &&
+              overlay.querySelector("[data-drc-change-pin]");
+            if (btn) btn.focus();
+          } else if (settingAside &&
+              document.body.contains(settingAside)) {
+            settingAside.classList.remove("menu-drawer-out");
+            settingAside.classList.add("menu-drawer");
+            var row = settingAside.querySelector("[data-dr-cloud-row]");
+            if (row) row.focus();
+            settingAside = null;
+          }
+        });
+      }
+      function pinClose() {
+        if (busy || !pinState) return;
+        var change = pinState.mode === "change";
+        if (change) { pinBack(); return; }
+        busy = true;
+        var aside = settingAside;
+        removePinOverlay(function () {
+          busy = false;
+          settingAside = null;
+          if (aside && document.body.contains(aside)) {
+            var close = aside.querySelector(
+              'button[aria-label="Close setting"]');
+            if (close) close.click();
+          }
+        });
+      }
+      function openPinGate(aside) {
+        if (overlay || pinOverlay || busy) return;
+        busy = true;
+        settingAside = aside;
+        aside.classList.remove("menu-drawer");
+        aside.classList.add("menu-drawer-out");
+        window.setTimeout(function () {
+          busy = false;
+          showPinOverlay("unlock", "unlock");
+        }, slideMs());
+      }
+      function openCloudAfterPin() {
+        if (busy || overlay) return;
+        busy = true;
+        removePinOverlay(function () {
+          overlay = buildOverlay();
+          wireOverlay(overlay);
+          document.body.appendChild(overlay);
+          updateOverlay();
+          busy = false;
+          var back = overlay.querySelector("[data-drc-back]");
+          if (back) back.focus();
+        });
+      }
+      function openChangePin() {
+        if (pinOverlay || busy || !overlay) return;
+        showPinOverlay("change", "current");
+      }
+      function finishPinChange() {
+        busy = true;
+        removePinOverlay(function () {
+          busy = false;
+          if (overlay) {
+            var msg = overlay.querySelector("[data-drc-pin-result]");
+            setMsg(msg, "PIN changed. Use the new PIN next time " +
+              "you open Cloud data.", true);
+            var btn = overlay.querySelector("[data-drc-change-pin]");
+            if (btn) btn.focus();
+          }
+        });
+      }
+
       /* Header pill: only once cloud is in play — no nagging
          before Kai connects; the gentle prompt is in Setting. */
       function ensurePill() {
@@ -2286,9 +2856,11 @@ Error generating stack: `+n.message+`
               '<span class="drp-row-sub" data-dr-cloud-sub>' +
                 esc(statusText(status()).row) + '</span>' +
             '</span>' +
+            '<span class="drc-row-lock" aria-hidden="true">' +
+              lockSvg(14) + '</span>' +
             '<svg class="drp-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>' +
           '</span>';
-        row.addEventListener("click", function () { openCloud(aside); });
+        row.addEventListener("click", function () { openPinGate(aside); });
         var profileRow = aside.querySelector("[data-dr-profile-row]");
         if (profileRow && profileRow.parentNode) {
           profileRow.parentNode.insertBefore(
@@ -2366,7 +2938,17 @@ Error generating stack: `+n.message+`
                 '</div>' +
                 '<p class="drp-msg" data-drc-msg role="status" aria-live="polite" style="display:none"></p>' +
               '</section>' +
-              '<section class="settings-scale drp-card page-pop page-pop-2" aria-label="Cloud setup">' +
+              '<section class="settings-scale drp-card page-pop page-pop-2" aria-label="Cloud PIN">' +
+                '<h3 class="drp-section-title">Cloud PIN</h3>' +
+                '<p class="drp-hint" style="margin-top:0">Your 5-digit PIN is asked ' +
+                  'every time you open Cloud data. Five wrong tries locks the ' +
+                  'PIN for 1 minute.</p>' +
+                '<div class="drc-actions" style="margin-top:.85rem">' +
+                  '<button type="button" class="drc-btn-secondary" data-drc-change-pin>Change PIN</button>' +
+                '</div>' +
+                '<p class="drp-msg" data-drc-pin-result role="status" aria-live="polite" style="display:none"></p>' +
+              '</section>' +
+              '<section class="settings-scale drp-card page-pop page-pop-3" aria-label="Cloud setup">' +
                 '<h3 class="drp-section-title">Google Client ID</h3>' +
                 '<p class="drp-hint" style="margin-top:0"><strong>Already set up — no paste needed.</strong> ' +
                   'Just tap <strong>Connect Google</strong> above and Allow. ' +
@@ -2549,24 +3131,10 @@ Error generating stack: `+n.message+`
               true);
             updateOverlay();
           });
+        el.querySelector("[data-drc-change-pin]")
+          .addEventListener("click", openChangePin);
       }
 
-      function openCloud(aside) {
-        if (overlay || busy) return;
-        busy = true;
-        settingAside = aside;
-        aside.classList.remove("menu-drawer");
-        aside.classList.add("menu-drawer-out");
-        window.setTimeout(function () {
-          overlay = buildOverlay();
-          wireOverlay(overlay);
-          document.body.appendChild(overlay);
-          updateOverlay();
-          busy = false;
-          var back = overlay.querySelector("[data-drc-back]");
-          if (back) back.focus();
-        }, slideMs());
-      }
       function removeOverlay(done) {
         if (!overlay) { if (done) done(); return; }
         var el = overlay;
