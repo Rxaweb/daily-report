@@ -40,7 +40,7 @@
      clearing the field and saving restores this default.
      Authorized JavaScript origin: https://rxaweb.github.io */
   var DEFAULT_GOOGLE_CLIENT_ID = "745808561236-5flmg1f1nn58dp624sck0sih9umal3ua.apps.googleusercontent.com";
-  var BUILD_LABEL = "Build 2027-01-01 · Calendar only OT + My report · OT money · OT 9h · OT Clear";
+  var BUILD_LABEL = "Build 2027-01-01 · OT date normal page · OT money · OT 9h · OT Clear";
 
   function lsParse(key, fallback) {
     try {
@@ -3650,22 +3650,21 @@ Error generating stack: `+n.message+`
         .drg-spin{animation-duration:1.6s}
       }
 
-      /* OT date page (Menu -> OT date) — template style, no blue.
-         Yellow = OT set, green = PAYED, red = Cancel OT. */
-      body.drot-open div[role="dialog"][aria-label="Menu"]{z-index:95}
-      body.drot-open:has(div[role="dialog"][aria-label="Menu"]) [data-generated-space-root]{position:relative;z-index:95}
-      .drot-page{position:fixed;inset:0;z-index:60;overflow-y:auto;background:var(--bg);color:var(--text)}
-      .drot-inner{margin:0 auto;width:100%;max-width:64rem;box-sizing:border-box;padding:1.25rem 1.25rem calc(4rem + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
-      @media (min-width:640px){.drot-inner{padding-left:2rem;padding-right:2rem}}
-      .drot-top{display:flex;align-items:center;justify-content:space-between;gap:.75rem}
-      .drot-date{font-size:.875rem;font-weight:600;color:var(--dim)}
-      .drot-top-btns{display:flex;align-items:center;gap:.5rem}
-      .drot-menu-btn{display:flex;min-height:2.75rem;align-items:center;gap:.625rem;border:1px solid var(--border);border-radius:9999px;background:var(--surface);color:var(--text);padding:0 1rem;font:inherit;font-size:.875rem;font-weight:600;cursor:pointer}
-      .drot-menu-lines{display:flex;flex-direction:column;gap:5px}
-      .drot-menu-lines span{display:block;height:2px;width:1.25rem;border-radius:9999px;background:var(--text)}
-      .drot-icon-btn{display:flex;height:2.75rem;width:2.75rem;flex-shrink:0;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:9999px;background:var(--surface);color:var(--dim);cursor:pointer}
-      .drot-menu-btn:focus-visible,.drot-icon-btn:focus-visible,.drot-hour:focus-visible,.drot-set:focus-visible,.drot-payed:focus-visible,.drot-cancel:focus-visible,.drot-clear:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-      .drot-title{margin-top:2rem;font-family:var(--font-display);font-size:1.875rem;font-weight:800;line-height:1.15;letter-spacing:-.02em}
+      /* OT date page (Menu -> OT date) — a normal page like
+         Daily Report / My report / SAVE DOCUMENT: it sits in
+         the same container under the real date + Menu header,
+         and the app page it replaced is hidden while it is
+         open. No overlay, no X button, no second Menu button,
+         so opening Menu slides the menu panel over the OT
+         page itself. Yellow = OT set, green = PAYED,
+         red = Cancel OT. */
+      body.drot-open main:not(.drot-page){display:none!important}
+      /* While OT is the open page, only OT looks active in
+         the menu (the app still marks its own page active). */
+      body.drot-open div[role="dialog"][aria-label="Menu"] nav[aria-label="Main menu"] .menu-item.menu-active:not([data-drot-menu]){background-image:none;box-shadow:none;color:var(--hero-text);border-color:transparent;animation-name:menu-item-in}
+      body.drot-open div[role="dialog"][aria-label="Menu"] nav[aria-label="Main menu"] .menu-item:not([data-drot-menu]) .menu-active-dot{display:none}
+      .drot-hour:focus-visible,.drot-set:focus-visible,.drot-payed:focus-visible,.drot-cancel:focus-visible,.drot-clear:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+      .drot-title{font-family:var(--font-display);font-size:1.875rem;font-weight:800;line-height:1.15;letter-spacing:-.02em;outline:none}
       .drot-sub{margin-top:.5rem;line-height:1.5;color:var(--dim)}
       .drot-summary{margin-top:1.6rem}
       .drot-summary-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:.5rem;font-family:var(--font-display);font-size:1rem;font-weight:800;letter-spacing:-.01em}
@@ -3981,7 +3980,7 @@ Error generating stack: `+n.message+`
           existing.innerHTML =
             '<span class="dr-build-dot" aria-hidden="true"></span>' +
             '<span>' + esc(window.__drBuild ||
-              "Build 2027-01-01 · Calendar only OT + My report · OT money · OT 9h · OT Clear") +
+              "Build 2027-01-01 · OT date normal page · OT money · OT 9h · OT Clear") +
             '</span>';
         }
         if (existing.parentNode !== container ||
@@ -4514,7 +4513,7 @@ Error generating stack: `+n.message+`
       var otPopupHours = 9;
       var otBusy = false;
       var otPopupError = "";
-      var otPrevOverflow = "";
+      var otStrippedCurrent = null;
       var OT_LABEL = { set: "OT set", payed: "PAYED", cancel: "Cancel OT" };
 
       function otEntry(key) {
@@ -4640,36 +4639,21 @@ Error generating stack: `+n.message+`
           renderOt();
         });
       }
+      /* The app pages OT can sit beside, in the same
+         container under the date + Menu header. */
+      function otHostMain() {
+        return document.querySelector(
+          'main[aria-label="Daily report page"], ' +
+          'main[aria-label="My report"], ' +
+          'main[aria-label="SAVE DOCUMENT"]');
+      }
       function buildOtPage() {
-        var page = document.createElement("div");
-        page.className = "drot-page";
-        page.setAttribute("role", "dialog");
-        page.setAttribute("aria-modal", "true");
+        var page = document.createElement("main");
+        page.className = "drot-page page-popup pt-8";
         page.setAttribute("aria-label", "OT date");
         page.innerHTML =
-          '<div class="drot-inner">' +
-            '<div class="drot-top">' +
-              '<p class="drot-date">' + esc(new Date()
-                .toLocaleDateString("en-US", {
-                  weekday: "short", day: "numeric", month: "short",
-                  year: "numeric"
-                })) + '</p>' +
-              '<div class="drot-top-btns">' +
-                '<button type="button" class="drot-menu-btn" ' +
-                  'data-drot-menu-open aria-label="Open menu">' +
-                  '<span class="drot-menu-lines" aria-hidden="true">' +
-                    '<span></span><span></span><span></span></span>' +
-                  'Menu</button>' +
-                '<button type="button" class="drot-icon-btn" ' +
-                  'data-drot-close-page aria-label="Close OT date">' +
-                  '<svg width="16" height="16" viewBox="0 0 24 24" ' +
-                  'fill="none" stroke="currentColor" stroke-width="2.2" ' +
-                  'stroke-linecap="round" aria-hidden="true">' +
-                  '<path d="M6 6l12 12M18 6L6 18"/></svg></button>' +
-              '</div>' +
-            '</div>' +
             '<div class="page-pop">' +
-              '<h1 class="drot-title">OT date</h1>' +
+              '<h1 class="drot-title" tabindex="-1">OT date</h1>' +
               '<p class="drot-sub">Tap a date to note your OT — ' +
                 '9h or 12h. Yellow is OT set, green is PAYED, ' +
                 'red is Cancel.</p>' +
@@ -4760,22 +4744,14 @@ Error generating stack: `+n.message+`
                 '<p class="drcal-status" data-drot-status ' +
                   'role="status" aria-live="polite"></p>' +
               '</div>' +
-            '</section>' +
-          '</div>';
+            '</section>';
         page.addEventListener("click", function (e) {
           var dayBtn = e.target.closest("[data-drot-day]");
           if (dayBtn) {
             openOtPopup(dayBtn.getAttribute("data-drot-day"));
             return;
           }
-          if (e.target.closest("[data-drot-close-page]")) {
-            closeOtPage();
-          } else if (e.target.closest("[data-drot-menu-open]")) {
-            var menuBtn = document.querySelector(
-              'button[aria-label="Open menu"]');
-            if (menuBtn) menuBtn.click();
-            else closeOtPage();
-          } else if (e.target.closest("[data-drot-prev]")) {
+          if (e.target.closest("[data-drot-prev]")) {
             otViewMonth -= 1;
             if (otViewMonth < 0) { otViewMonth = 11; otViewYear -= 1; }
             renderOt();
@@ -4796,19 +4772,25 @@ Error generating stack: `+n.message+`
         return page;
       }
       function openOtPage() {
-        if (otOpen) return;
+        if (otOpen) return false;
+        var host = otHostMain();
+        if (!host || !host.parentNode) return false;
         otOpen = true;
         otMsg = "";
-        document.body.classList.add("drot-open");
-        otPrevOverflow = document.body.style.overflow;
-        document.body.style.overflow = "hidden";
         otPage = buildOtPage();
-        document.body.appendChild(otPage);
-        otPage.scrollTop = 0;
+        /* Same container as the other pages, right after the
+           app page it replaces (hidden by CSS while OT is
+           open). The real header above it — date left, Menu
+           top-right — stays, and the menu panel slides over
+           this page like on every other page. */
+        host.parentNode.insertBefore(otPage, host.nextSibling);
+        document.body.classList.add("drot-open");
+        window.scrollTo(0, 0);
         renderOt();
         fetchOt();
-        var menuBtn = otPage.querySelector("[data-drot-menu-open]");
-        if (menuBtn) menuBtn.focus();
+        var title = otPage.querySelector(".drot-title");
+        if (title) title.focus({ preventScroll: true });
+        return true;
       }
       function closeOtPage() {
         if (!otOpen) return;
@@ -4819,7 +4801,42 @@ Error generating stack: `+n.message+`
           otPage.parentNode.removeChild(otPage);
         }
         otPage = null;
-        document.body.style.overflow = otPrevOverflow;
+        if (otStrippedCurrent &&
+            document.body.contains(otStrippedCurrent)) {
+          otStrippedCurrent.setAttribute("aria-current", "page");
+        }
+        otStrippedCurrent = null;
+      }
+      /* OT from the Welcome screen: Welcome has its own hero
+         layout with no normal page container, so go to
+         My report first (menu closes, page switches), then
+         open OT in that container like everywhere else. */
+      function openOtFromMenu() {
+        if (otOpen) return;
+        if (openOtPage()) return;
+        var nav = document.querySelector(
+          'div[role="dialog"][aria-label="Menu"] ' +
+          'nav[aria-label="Main menu"]');
+        var target = null;
+        if (nav) {
+          var buttons = nav.querySelectorAll("button.menu-item");
+          for (var i = 0; i < buttons.length; i++) {
+            if ((buttons[i].textContent || "")
+                .indexOf("My report") === 0) {
+              target = buttons[i];
+              break;
+            }
+          }
+        }
+        if (!target) return;
+        target.click();
+        var tries = 0;
+        var timer = window.setInterval(function () {
+          tries += 1;
+          if (otOpen || openOtPage() || tries >= 40) {
+            window.clearInterval(timer);
+          }
+        }, 50);
       }
       function otPopupHtml() {
         var key = otPopupKey;
@@ -5074,14 +5091,29 @@ Error generating stack: `+n.message+`
           existing.addEventListener("click", function () {
             var dialog = document.querySelector(
               'div[role="dialog"][aria-label="Menu"]');
-            if (!otOpen) openOtPage();
-            var closeBtn = dialog && dialog.querySelector(
-              'button[aria-label="Close menu"]');
-            if (closeBtn) closeBtn.click();
+            var wasOpen = otOpen;
+            if (!wasOpen) openOtFromMenu();
+            /* From Welcome the My report click already closes
+               the menu; from a normal page close it here so it
+               slides away over the OT page. */
+            if (wasOpen || otOpen) {
+              var closeBtn = dialog && dialog.querySelector(
+                'button[aria-label="Close menu"]');
+              if (closeBtn) closeBtn.click();
+            }
           });
           nav.insertBefore(existing, myReportBtn.nextSibling);
         } else if (existing.previousElementSibling !== myReportBtn) {
           nav.insertBefore(existing, myReportBtn.nextSibling);
+        }
+        if (otOpen) {
+          buttons.forEach(function (btn) {
+            if (!btn.hasAttribute("data-drot-menu") &&
+                btn.getAttribute("aria-current") === "page") {
+              btn.removeAttribute("aria-current");
+              otStrippedCurrent = btn;
+            }
+          });
         }
         var active = otOpen ? "1" : "0";
         if (existing.getAttribute("data-drot-active") !== active) {
@@ -5094,25 +5126,30 @@ Error generating stack: `+n.message+`
           existing.innerHTML = otMenuButtonHtml(otOpen);
         }
       }
-      /* Picking any other menu page leaves the OT page. */
+      /* Picking another menu page (or Logout) leaves the OT
+         page before the app switches, so no OT node is left
+         behind. Setting is a dialog over the current page,
+         so OT stays open underneath it, like any page. */
       document.addEventListener("click", function (e) {
         if (!otOpen) return;
         var btn = e.target.closest(
           'div[role="dialog"][aria-label="Menu"] ' +
           'nav[aria-label="Main menu"] button');
-        if (btn && !btn.hasAttribute("data-drot-menu")) closeOtPage();
-      }, true);
-      document.addEventListener("keydown", function (e) {
-        if (e.key !== "Escape" || !otOpen || otPopup) return;
-        if (document.querySelector(
-            'div[role="dialog"][aria-label="Menu"]')) return;
+        if (!btn || btn.hasAttribute("data-drot-menu")) return;
+        if ((btn.textContent || "").indexOf("Setting") === 0) {
+          return;
+        }
         closeOtPage();
-      });
+      }, true);
 
       /* OT calendar lives only on the OT date page: if that page
          is closed, no OT page/popup node may stay behind on
          SAVE DOCUMENT, Daily Report, My report, or Welcome. */
       function ensureOtCleanup() {
+        if (otOpen && (!otPage ||
+            !document.body.contains(otPage) || !otHostMain())) {
+          closeOtPage();
+        }
         var pages = document.querySelectorAll(".drot-page");
         for (var i = 0; i < pages.length; i++) {
           if (!otOpen || pages[i] !== otPage) pages[i].remove();
