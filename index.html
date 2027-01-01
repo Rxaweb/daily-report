@@ -40,6 +40,7 @@
      clearing the field and saving restores this default.
      Authorized JavaScript origin: https://rxaweb.github.io */
   var DEFAULT_GOOGLE_CLIENT_ID = "745808561236-5flmg1f1nn58dp624sck0sih9umal3ua.apps.googleusercontent.com";
+  var BUILD_LABEL = "Build 2027-01-01 · Calendar only OT + My report · OT money · OT 9h";
 
   function lsParse(key, fallback) {
     try {
@@ -68,7 +69,7 @@
 
   function blankState() {
     return {
-      reports: [], media: [], uploads: [],
+      reports: [], media: [], uploads: [], ot: {},
       clientId: DEFAULT_GOOGLE_CLIENT_ID, nextId: 1,
       lastDeleteAt: 0,
       cloudUpdatedAt: 0, cloudSyncedAt: 0, cloudFileId: "",
@@ -76,10 +77,42 @@
       auth: {
         passHash: "", displayName: "Kai", fails: 0, lockUntil: 0, blocked: false,
         sessionHash: "", sessionExp: 0,
+        authMethod: "", googleEmail: "", googleName: "", googlePicture: "",
         recovery: null, access: null,
         recoverySends: [], accessSends: []
       }
     };
+  }
+
+  /* OT dates: { "2027-01-02": { hours: 9|12,
+       status: "set"|"payed"|"cancel", updatedAt } }.
+       Sanitized on load and on every cloud read/write so the
+       local copy and the cloud copy always agree. */
+  function cleanOt(raw) {
+    var out = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    Object.keys(raw).sort().forEach(function (key) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return;
+      var parts = key.split("-");
+      var d = new Date(Date.UTC(
+        Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])));
+      if (d.getUTCFullYear() !== Number(parts[0]) ||
+          d.getUTCMonth() !== Number(parts[1]) - 1 ||
+          d.getUTCDate() !== Number(parts[2])) return;
+      var entry = raw[key] || {};
+      var hours = Number(entry.hours);
+      if (hours === 8) hours = 9; /* old 8h OT days are 9h now */
+      if (hours !== 9 && hours !== 12) return;
+      if (entry.status !== "set" && entry.status !== "payed" &&
+          entry.status !== "cancel") return;
+      out[key] = {
+        hours: hours,
+        status: entry.status,
+        updatedAt: typeof entry.updatedAt === "string"
+          ? entry.updatedAt : ""
+      };
+    });
+    return out;
   }
 
   function migrateOldWeb(state) {
@@ -150,6 +183,7 @@
     if (!Array.isArray(state.reports)) state.reports = [];
     if (!Array.isArray(state.media)) state.media = [];
     if (!Array.isArray(state.uploads)) state.uploads = [];
+    state.ot = cleanOt(state.ot);
     if (typeof state.nextId !== "number" || state.nextId < 1) {
       state.nextId = 1;
     }
@@ -164,6 +198,11 @@
     }
     state.cloudDirty = !!state.cloudDirty;
     state.cloudEverConnected = !!state.cloudEverConnected;
+    if (!state.auth || typeof state.auth !== "object") state.auth = {};
+    ["authMethod", "googleEmail", "googleName", "googlePicture"]
+      .forEach(function (key) {
+        if (typeof state.auth[key] !== "string") state.auth[key] = "";
+      });
     if (typeof state.cloudUpdatedAt !== "number" || !state.cloudUpdatedAt) {
       var latest = 0;
       state.reports.concat(state.uploads).forEach(function (x) {
@@ -491,6 +530,10 @@
         state.auth.fails = 0;
         state.auth.lockUntil = 0;
         state.auth.blocked = false;
+        state.auth.authMethod = "password";
+        state.auth.googleEmail = "";
+        state.auth.googleName = "";
+        state.auth.googlePicture = "";
         save();
         return createSession(args.remember !== false).then(function (s) {
           return {
@@ -507,7 +550,10 @@
         return {
           username: USERNAME,
           displayName: window.__drDisplayName(),
-          remark: "Owner"
+          remark: "Owner",
+          authMethod: state.auth.authMethod || "",
+          googleEmail: state.auth.googleEmail || "",
+          googleName: state.auth.googleName || ""
         };
       });
     },
@@ -553,6 +599,10 @@
     logout: function () {
       state.auth.sessionHash = "";
       state.auth.sessionExp = 0;
+      state.auth.authMethod = "";
+      state.auth.googleEmail = "";
+      state.auth.googleName = "";
+      state.auth.googlePicture = "";
       save();
       return { ok: true };
     },
@@ -768,6 +818,31 @@
         return { ok: true };
       });
     },
+    listOtDates: function (args) {
+      return requireLogin(args.sessionToken).then(function () {
+        return { ot: cleanOt(state.ot) };
+      });
+    },
+    setOtDate: function (args) {
+      return requireLogin(args.sessionToken).then(function () {
+        var date = String(args.date || "");
+        var probe = {};
+        probe[date] = { hours: args.hours, status: args.status };
+        var cleaned = cleanOt(probe);
+        if (!cleaned[date]) {
+          throw new Error(
+            "Pick a date, 9h or 12h, then tap Set OT again.");
+        }
+        var entry = {
+          hours: cleaned[date].hours,
+          status: cleaned[date].status,
+          updatedAt: new Date().toISOString()
+        };
+        state.ot[date] = entry;
+        save();
+        return { date: date, entry: entry, ot: cleanOt(state.ot) };
+      });
+    },
     deleteAllData: function (args) {
       return requireLogin(args.sessionToken).then(function () {
         var deletedReports = state.reports.length;
@@ -775,6 +850,7 @@
         state.reports = [];
         state.media = [];
         state.uploads = [];
+        state.ot = {};
         state.lastDeleteAt = Date.now();
         save();
         return {
@@ -939,7 +1015,7 @@
     addPhotoEntry: 1, deleteMedia: 1, deleteReport: 1,
     deleteAllData: 1, saveDirectDriveClientId: 1,
     recordDirectDriveUpload: 1, startDriveUpload: 1,
-    retryDriveUpload: 1, deleteDriveUpload: 1
+    retryDriveUpload: 1, deleteDriveUpload: 1, setOtDate: 1
   };
 
   /* ---- Cloud data sync: Google Drive app-data JSON ----
@@ -956,6 +1032,10 @@
   var CLOUD_SCOPE =
     "https://www.googleapis.com/auth/drive.appdata " +
     "https://www.googleapis.com/auth/drive.file";
+  /* Google login asks for identity + the same Drive scopes in one
+     consent, so the owner signs in once and Cloud data + SAVE
+     DOCUMENT direct upload reuse the stored token. */
+  var GOOGLE_LOGIN_SCOPE = "openid email profile " + CLOUD_SCOPE;
   var TOKEN_KEY = "daily-report-drive-token";
   var cloudReady = false;
   var cloudSyncing = false;
@@ -977,6 +1057,7 @@
       reports: Array.isArray(d.reports) ? d.reports : [],
       media: Array.isArray(d.media) ? d.media : [],
       uploads: Array.isArray(d.uploads) ? d.uploads : [],
+      ot: cleanOt(d.ot),
       nextId: typeof d.nextId === "number" && d.nextId > 0 ? d.nextId : 1,
       displayName: typeof d.displayName === "string" ? d.displayName : "Kai",
       passHash: typeof d.passHash === "string" ? d.passHash : "",
@@ -988,7 +1069,8 @@
   function cloudData() {
     return cloudCanonical({
       reports: state.reports, media: state.media,
-      uploads: state.uploads, nextId: state.nextId,
+      uploads: state.uploads, ot: state.ot,
+      nextId: state.nextId,
       displayName: state.auth.displayName,
       passHash: state.auth.passHash,
       lastDeleteAt: state.lastDeleteAt,
@@ -1002,6 +1084,7 @@
   function cloudHasData(data) {
     var d = cloudCanonical(data);
     if (d.media.length || d.uploads.length) return true;
+    if (Object.keys(d.ot).length) return true;
     return d.reports.some(function (r) {
       return r && (r.eventName || r.eventRole || r.eventDetail);
     });
@@ -1010,7 +1093,8 @@
     return {
       reports: state.reports.length,
       media: state.media.length,
-      uploads: state.uploads.length
+      uploads: state.uploads.length,
+      ot: Object.keys(cleanOt(state.ot)).length
     };
   }
   function storedDriveToken() {
@@ -1054,7 +1138,11 @@
       counts: cloudCounts(),
       message: cloudLastError,
       fileName: CLOUD_FILE_NAME,
-      origin: CLOUD_ORIGIN
+      origin: CLOUD_ORIGIN,
+      googleEmail: state.auth.googleEmail || "",
+      googleName: state.auth.googleName || "",
+      authMethod: state.auth.authMethod || "",
+      build: BUILD_LABEL
     };
   }
   function cloudEmit() {
@@ -1079,6 +1167,25 @@
   }
   function cloudSessionOk() {
     return sessionValid(sessionTokenStored());
+  }
+  function storeSessionToken(token, remember) {
+    try {
+      window.localStorage.removeItem("daily-report-session");
+      window.sessionStorage.removeItem("daily-report-session-tab");
+      if (remember) {
+        window.localStorage.setItem("daily-report-session", token);
+      } else {
+        window.sessionStorage.setItem("daily-report-session-tab", token);
+      }
+    } catch (e) {}
+  }
+  function googleProfile() {
+    if (!state.auth.googleEmail) return null;
+    return {
+      email: state.auth.googleEmail,
+      name: state.auth.googleName || "",
+      authMethod: state.auth.authMethod || ""
+    };
   }
 
   /* Called by save() and by the template/scale watcher. Only a
@@ -1144,46 +1251,137 @@
     });
     return cloudGisPromise;
   }
-  function requestCloudToken(prompt) {
+  function requestGoogleToken(prompt, scope) {
     return loadGoogleIdentity().then(function () {
       return new Promise(function (resolve, reject) {
         var client = window.google.accounts.oauth2.initTokenClient({
           client_id: state.clientId,
-          scope: CLOUD_SCOPE,
+          scope: scope,
           callback: function (resp) {
             if (resp && resp.access_token) {
-              var token = {
+              resolve({
                 accessToken: resp.access_token,
                 expiresAt: Date.now() +
                   Math.max(60, resp.expires_in || 3600) * 1000,
                 clientId: state.clientId,
-                scope: CLOUD_SCOPE
-              };
-              lsSetRaw(TOKEN_KEY, JSON.stringify(token));
-              resolve(token);
+                scope: scope
+              });
             } else {
               reject(new Error(
                 (resp && resp.error_description) ||
-                "Google sign-in did not finish. Tap Connect and try again."));
+                "Google sign-in did not finish. Tap Continue with Google and try again."));
             }
           },
           error_callback: function (err) {
             if (err && err.type === "popup_closed") {
               reject(new Error(
-                "Google sign-in window was closed. Tap Connect and finish sign-in."));
+                "Google sign-in window was closed. Tap Continue with Google and finish sign-in."));
             } else if (err && err.type === "popup_failed_to_open") {
               reject(new Error(
-                "Browser blocked the Google sign-in window. Allow pop-ups for this site, then tap Connect again."));
+                "Browser blocked the Google sign-in window. Allow pop-ups for this site, then tap Continue with Google again."));
             } else {
               reject(new Error(
-                "Google sign-in did not finish. Check that " + CLOUD_ORIGIN +
-                " is added under Authorized JavaScript origins, then tap Connect again."));
+                "Google sign-in did not finish. Google login works on " +
+                CLOUD_ORIGIN + "/daily-report/ — check that origin is " +
+                "added under Authorized JavaScript origins, then try again."));
             }
           }
         });
         client.requestAccessToken({ prompt: prompt });
       });
     });
+  }
+  function revokeGoogleToken(accessToken) {
+    if (accessToken && window.google && window.google.accounts &&
+        window.google.accounts.oauth2 &&
+        window.google.accounts.oauth2.revoke) {
+      try {
+        window.google.accounts.oauth2.revoke(accessToken, function () {});
+      } catch (e) {}
+    }
+  }
+  function googleJson(url, accessToken) {
+    var opts = accessToken
+      ? { headers: { Authorization: "Bearer " + accessToken } } : {};
+    return realFetch(url, opts).then(function (resp) {
+      return resp.json().catch(function () { return {}; })
+        .then(function (data) {
+          return { ok: resp.ok, status: resp.status, data: data || {} };
+        });
+    });
+  }
+  function googleTokenInfo(accessToken) {
+    /* POST body, never a query string, so the token stays out of logs. */
+    return realFetch("https://oauth2.googleapis.com/tokeninfo", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: "access_token=" + encodeURIComponent(accessToken)
+    }).then(function (resp) {
+      return resp.json().catch(function () { return {}; })
+        .then(function (data) {
+          return { ok: resp.ok, status: resp.status, data: data || {} };
+        });
+    });
+  }
+  /* Only Kai's Google account may unlock the web or connect its
+     Drive. The token is verified with Google (audience, scopes,
+     verified email) before anything is stored; any other account
+     is revoked on the spot and stays a visitor. */
+  function verifyOwnerToken(token) {
+    return Promise.all([
+      googleJson("https://openidconnect.googleapis.com/v1/userinfo",
+        token.accessToken),
+      googleTokenInfo(token.accessToken)
+    ]).then(function (results) {
+      var info = results[0].data;
+      var tokenInfo = results[1].data;
+      function fail(message, code) {
+        revokeGoogleToken(token.accessToken);
+        var err = new Error(message);
+        err.code = code || "google-verify-failed";
+        throw err;
+      }
+      if (!results[0].ok || !results[1].ok || !info.email) {
+        fail("Google could not confirm that account. Tap Continue with Google and try again.");
+      }
+      var audience = tokenInfo.aud || tokenInfo.issued_to || "";
+      if (audience !== state.clientId) {
+        fail("Google sign-in was for a different app. Tap Continue with Google and try again.");
+      }
+      var granted = String(tokenInfo.scope || "");
+      if (granted.indexOf("drive.appdata") < 0 ||
+          granted.indexOf("drive.file") < 0) {
+        fail("Google Drive permission was not allowed. Tap Continue with Google and Allow Drive access so Cloud data and upload can work.");
+      }
+      var email = String(info.email).trim().toLowerCase();
+      var verified = info.email_verified === true ||
+        info.email_verified === "true";
+      if (!verified || email !== OWNER_GMAIL) {
+        fail("This Google account is not the owner. Use " + OWNER_GMAIL +
+          " to open the full menu.", "not-owner");
+      }
+      state.auth.googleEmail = email;
+      state.auth.googleName = String(info.name || "").trim().slice(0, 80);
+      state.auth.googlePicture = String(info.picture || "").slice(0, 500);
+      cloudPersist();
+      return token;
+    }).catch(function (err) {
+      if (err && err.code) throw err;
+      revokeGoogleToken(token.accessToken);
+      throw new Error(
+        "Google could not confirm that account. Check internet, then tap Continue with Google again.");
+    });
+  }
+  function requestCloudToken(prompt) {
+    return requestGoogleToken(prompt, GOOGLE_LOGIN_SCOPE)
+      .then(verifyOwnerToken)
+      .then(function (token) {
+        /* Stored with the Drive scopes so Cloud data and SAVE
+           DOCUMENT direct upload reuse this same connect. */
+        token.scope = CLOUD_SCOPE;
+        lsSetRaw(TOKEN_KEY, JSON.stringify(token));
+        return token;
+      });
   }
 
   function driveError(status, message) {
@@ -1330,6 +1528,7 @@
     state.reports = d.reports;
     state.media = d.media;
     state.uploads = d.uploads;
+    state.ot = d.ot;
     state.nextId = Math.max(d.nextId, state.nextId || 1);
     state.auth.displayName = d.displayName || "Kai";
     if (d.passHash) state.auth.passHash = d.passHash;
@@ -1491,6 +1690,66 @@
         });
     });
   }
+  /* Continue with Google on the login page. Owner account only:
+     creates the same remembered session as password login, stores
+     the Drive token for Cloud data + direct upload, then syncs. */
+  function googleLogin(remember) {
+    if (window.location.origin !== CLOUD_ORIGIN) {
+      return Promise.resolve({
+        ok: false, code: "preview-origin",
+        error: "Google login works on " + CLOUD_ORIGIN +
+          "/daily-report/ — this preview only shows the button."
+      });
+    }
+    if (!state.clientId) {
+      return Promise.resolve({
+        ok: false,
+        error: "Google Client ID is missing. Log in with password, then check Setting → Cloud data."
+      });
+    }
+    if (cloudConnecting) {
+      return Promise.resolve({
+        ok: false, error: "Google sign-in is already open. Finish it first."
+      });
+    }
+    cloudConnecting = true;
+    cloudEmit();
+    return requestCloudToken(state.cloudEverConnected ? "" : "consent")
+      .then(function () {
+        state.cloudEverConnected = true;
+        state.auth.authMethod = "google";
+        state.auth.fails = 0;
+        state.auth.lockUntil = 0;
+        state.auth.blocked = false;
+        cloudPersist();
+        return createSession(remember !== false);
+      })
+      .then(function (session) {
+        storeSessionToken(session.sessionToken, remember !== false);
+        cloudConnecting = false;
+        cloudEmit();
+        return syncCloudNow("connect").then(function (cloud) {
+          return {
+            ok: true,
+            sessionToken: session.sessionToken,
+            expiresAt: session.expiresAt,
+            email: state.auth.googleEmail,
+            name: state.auth.googleName,
+            cloud: cloud
+          };
+        });
+      })
+      .catch(function (err) {
+        cloudConnecting = false;
+        cloudEmit();
+        return {
+          ok: false,
+          code: err && err.code ? err.code : "",
+          error: err && err.message
+            ? err.message : "Google sign-in did not finish. Try again."
+        };
+      });
+  }
   function manualCloudSync() {
     return cloudSessionOk().then(function (ok) {
       if (!ok) return { ok: false, error: "Please log in first." };
@@ -1600,9 +1859,15 @@
     syncNow: manualCloudSync,
     disconnect: disconnectCloud,
     saveClientId: saveCloudClientId,
+    loginWithGoogle: googleLogin,
+    googleProfile: googleProfile,
+    build: BUILD_LABEL,
     fileName: CLOUD_FILE_NAME,
     origin: CLOUD_ORIGIN
   };
+  window.__drGoogleLogin = googleLogin;
+  window.__drGoogleProfile = googleProfile;
+  window.__drBuild = BUILD_LABEL;
 
   var realFetch = window.fetch.bind(window);
   window.fetch = function (input, init) {
@@ -1775,6 +2040,16 @@ Error generating stack: `+n.message+`
       function displayName() {
         return (window.__drDisplayName && window.__drDisplayName()) || "Kai";
       }
+      function googleProfile() {
+        try {
+          return (window.__drGoogleProfile &&
+            window.__drGoogleProfile()) || null;
+        } catch (e) { return null; }
+      }
+      function profileSub() {
+        var g = googleProfile();
+        return displayName() + " · " + (g ? g.email : USERNAME);
+      }
       function sessionToken() {
         try {
           return window.localStorage.getItem("daily-report-session") ||
@@ -1806,7 +2081,15 @@ Error generating stack: `+n.message+`
           'div[role="dialog"][aria-label="Setting"]');
         if (!dialog) return;
         var aside = dialog.querySelector("aside.menu-panel");
-        if (!aside || aside.querySelector("[data-dr-profile-row]")) return;
+        if (!aside) return;
+        var existingRow = aside.querySelector("[data-dr-profile-row]");
+        if (existingRow) {
+          var existingSub = existingRow.querySelector("[data-dr-profile-sub]");
+          if (existingSub && existingSub.textContent !== profileSub()) {
+            existingSub.textContent = profileSub();
+          }
+          return;
+        }
         var displayBtn = aside.querySelector('button[aria-label="Display"]');
         if (!displayBtn || !displayBtn.parentNode) return;
         var container = displayBtn.parentNode;
@@ -1824,7 +2107,7 @@ Error generating stack: `+n.message+`
             '<span class="drp-row-text">' +
               '<span class="drp-row-title">Profile</span>' +
               '<span class="drp-row-sub" data-dr-profile-sub>' +
-                esc(displayName()) + ' · ' + USERNAME + '</span>' +
+                esc(profileSub()) + '</span>' +
             '</span>' + ownerBadge() +
             '<svg class="drp-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>' +
           '</span>';
@@ -1842,7 +2125,7 @@ Error generating stack: `+n.message+`
           if (m) heads[i].textContent = m[1] + ", " + name + ".";
         }
         var sub = document.querySelector("[data-dr-profile-sub]");
-        if (sub) sub.textContent = name + " · " + USERNAME;
+        if (sub) sub.textContent = profileSub();
       }
 
       function setMsg(el, text, ok) {
@@ -1864,6 +2147,28 @@ Error generating stack: `+n.message+`
       }
 
       function buildOverlay(name) {
+        var g = googleProfile();
+        var googleRows = "";
+        if (g) {
+          googleRows =
+            '<div class="drp-id-row">' +
+              '<span class="drp-id-label">Google account</span>' +
+              '<span class="drp-id-value">' + esc(g.email) + '</span>' +
+            '</div>' +
+            (g.name && g.name !== name
+              ? '<div class="drp-id-row">' +
+                  '<span class="drp-id-label">Google name</span>' +
+                  '<span class="drp-id-value">' + esc(g.name) + '</span>' +
+                '</div>'
+              : "") +
+            '<div class="drp-id-row">' +
+              '<span class="drp-id-label">Login</span>' +
+              '<span class="drp-id-value">' +
+                (g.authMethod === "google"
+                  ? "Continue with Google" : "Google connected") +
+              '</span>' +
+            '</div>';
+        }
         var el = document.createElement("div");
         el.className = "drp-overlay";
         el.setAttribute("role", "dialog");
@@ -1879,7 +2184,8 @@ Error generating stack: `+n.message+`
               '</button>' +
               '<div class="drp-head-text">' +
                 '<h2 class="drp-title">Profile</h2>' +
-                '<p class="drp-subtitle">' + USERNAME + ' · Owner</p>' +
+                '<p class="drp-subtitle">' +
+                  esc(g ? g.email : USERNAME + ' · Owner') + '</p>' +
               '</div>' +
               '<button type="button" class="drp-icon-btn" data-dr-close aria-label="Close profile">' +
                 '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>' +
@@ -1892,7 +2198,8 @@ Error generating stack: `+n.message+`
                     esc(name.charAt(0).toUpperCase() || "K") + '</span>' +
                   '<div style="min-width:0">' +
                     '<p class="drp-id-name" data-dr-id-name>' + esc(name) + '</p>' +
-                    '<p class="drp-id-user">' + USERNAME + '</p>' +
+                    '<p class="drp-id-user">' +
+                      esc(g ? g.email : USERNAME) + '</p>' +
                   '</div>' + ownerBadge() +
                 '</div>' +
                 '<div class="drp-id-rows">' +
@@ -1902,7 +2209,7 @@ Error generating stack: `+n.message+`
                   '</div>' +
                   '<div class="drp-id-row">' +
                     '<span class="drp-id-label">Remark</span>' + ownerBadge() +
-                  '</div>' +
+                  '</div>' + googleRows +
                 '</div>' +
               '</section>' +
               '<form class="settings-scale drp-card page-pop page-pop-2" data-dr-name-form aria-label="Change name">' +
@@ -2784,13 +3091,25 @@ Error generating stack: `+n.message+`
         var headers = document.querySelectorAll("header");
         var header = null;
         for (var h = 0; h < headers.length; h++) {
+          if (headers[h].closest(
+              '[role="dialog"], .drcal-overlay, .drp-overlay')) {
+            continue;
+          }
           if (headers[h].offsetParent !== null ||
               headers[h].getClientRects().length) {
             header = headers[h];
             break;
           }
         }
-        if (!header) return;
+        if (!header) {
+          for (var q = 0; q < pills.length; q++) {
+            if (pills[q].closest(
+                '[role="dialog"], .drcal-overlay, .drp-overlay')) {
+              pills[q].remove();
+            }
+          }
+          return;
+        }
         var pill = header.querySelector("[data-dr-cloud-pill]");
         for (var p = 0; p < pills.length; p++) {
           if (pills[p] !== pill) pills[p].remove();
@@ -2982,13 +3301,14 @@ Error generating stack: `+n.message+`
               '</section>' +
               '<section class="settings-scale drp-card page-pop page-pop-3" aria-label="How cloud data works">' +
                 '<h3 class="drp-section-title">How it works</h3>' +
-                '<p class="drp-hint" style="margin-top:0">Reports, media entries, uploads list, ' +
+                '<p class="drp-hint" style="margin-top:0">Reports, media entries, uploads list, OT dates, ' +
                   'profile name, template and scale auto-save to a hidden app-data file ' +
                   '(<strong>' + esc(st.fileName || "daily-report-data.json") + '</strong>) ' +
                   'in your Google Drive — only this web can read it. This browser keeps ' +
                   'an offline copy. Newest save wins on all devices.</p>' +
-                '<p class="drp-hint">New phone or computer: open this web, log in, then ' +
-                  'Setting → Cloud data → Connect Google. Your data loads — no Client ID to paste.</p>' +
+                '<p class="drp-hint">New phone or computer: open this web and tap ' +
+                  '<strong>Continue with Google</strong> on the login page. Your data loads, ' +
+                  'and Cloud data + direct upload are ready — no second connect.</p>' +
               '</section>' +
             '</div>' +
           '</aside>';
@@ -3007,9 +3327,13 @@ Error generating stack: `+n.message+`
           var html =
             "<strong>" + (counts.reports || 0) + "</strong> reports · " +
             "<strong>" + (counts.media || 0) + "</strong> media entries · " +
-            "<strong>" + (counts.uploads || 0) + "</strong> uploads<br>" +
+            "<strong>" + (counts.uploads || 0) + "</strong> uploads · " +
+            "<strong>" + (counts.ot || 0) + "</strong> OT days<br>" +
             "File: <strong>" + esc(st.fileName || "") +
             "</strong> · hidden app data in your Google Drive" +
+            (st.googleEmail
+              ? "<br>Google: <strong>" + esc(st.googleEmail) + "</strong>"
+              : "") +
             (st.lastSyncAt
               ? "<br>Last cloud save: <strong>" +
                 esc(fmtTime(st.lastSyncAt)) + "</strong>"
@@ -3203,6 +3527,1579 @@ Error generating stack: `+n.message+`
           window.setTimeout(function () { toast.remove(); }, 4200);
         }
       } catch (e) {}
+    })();
+    </script>
+    <style>
+      /* Continue with Google (login page) — template style, no blue */
+      .drg-wrap{margin-top:.15rem}
+      .drg-divider{display:flex;align-items:center;gap:.75rem;margin:.15rem 0 .85rem;color:var(--hero-dim);font-size:.72rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase}
+      .drg-divider:before,.drg-divider:after{content:"";height:1px;flex:1;background:var(--hero-line)}
+      .drg-btn{display:flex;width:100%;min-height:3.4rem;align-items:center;gap:.8rem;padding:.55rem .85rem;border:1px solid var(--hero-line);border-radius:6px;background:linear-gradient(120deg,var(--hero-chip-active),var(--hero-chip));color:var(--hero-text);font:inherit;text-align:left;cursor:pointer;box-shadow:inset 0 1px 0 #ffffff2e,0 16px 32px -20px #000;transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease}
+      .drg-btn:hover:not(:disabled){transform:translateY(-1px);border-color:color-mix(in srgb,var(--accent) 70%,var(--hero-line));box-shadow:inset 0 1px 0 #ffffff2e,0 18px 34px -18px #f5c51866}
+      .drg-btn:active:not(:disabled){transform:translateY(0)}
+      .drg-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+      .drg-btn:disabled{opacity:.68;cursor:wait}
+      .drg-g{display:flex;height:2.2rem;width:2.2rem;flex-shrink:0;align-items:center;justify-content:center;border-radius:6px;background:#fff;box-shadow:inset 0 0 0 1px #14141014,0 6px 14px -8px #000}
+      .drg-btn-text{flex:1;min-width:0}
+      .drg-btn-main{display:block;font-size:.98rem;font-weight:800;line-height:1.2;letter-spacing:-.01em}
+      .drg-btn-sub{display:block;margin-top:.12rem;font-size:.72rem;font-weight:600;line-height:1.3;color:var(--hero-dim)}
+      .drg-arrow{flex-shrink:0;color:var(--hero-dim)}
+      .drg-spin{height:1.05rem;width:1.05rem;flex-shrink:0;border-radius:9999px;border:3px solid color-mix(in srgb,var(--accent) 30%,transparent);border-top-color:var(--accent);animation:drg-spin .7s linear infinite}
+      @keyframes drg-spin{to{transform:rotate(360deg)}}
+      .drg-msg{display:none;margin-top:.7rem;border:1px solid var(--danger);border-radius:6px;background:var(--hero-chip);padding:.65rem .8rem;font-size:.85rem;font-weight:700;line-height:1.45;color:var(--danger)}
+      .drg-msg.show{display:block}
+      .drg-msg.ok{border-color:#22c55e88;color:#22c55e}
+      .drg-hint{margin-top:.6rem;text-align:center;font-size:.72rem;font-weight:600;line-height:1.4;color:var(--hero-dim)}
+      /* Build line at the bottom of Setting */
+      .dr-build{display:flex;align-items:center;justify-content:center;gap:.45rem;margin-top:.9rem;border:1px solid var(--hero-line);border-radius:6px;background:var(--hero-chip);padding:.5rem .65rem;font-size:.72rem;font-weight:700;line-height:1.35;color:var(--hero-dim);text-align:center}
+      .dr-build-dot{height:.45rem;width:.45rem;flex-shrink:0;border-radius:9999px;background:#22c55e;box-shadow:0 0 8px #22c55ecc}
+      /* Report calendar (bottom of My report ONLY — never on
+         SAVE DOCUMENT, Daily Report, Welcome, or any other page.
+         The app reuses one <main> and only swaps its aria-label,
+         so hide instantly by CSS and remove the node in JS.) */
+      [data-drcal]{display:none!important}
+      main[aria-label="My report"] > [data-drcal]{display:block!important}
+      .drcal{margin-top:2.25rem;border-radius:6px;padding:1rem;color:var(--text)}
+      .drcal-inner{position:relative;z-index:10}
+      .drcal-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.85rem}
+      .drcal-title-wrap{display:flex;align-items:center;gap:.75rem;min-width:0}
+      .drcal-icon{display:flex;height:2.6rem;width:2.6rem;flex-shrink:0;align-items:center;justify-content:center;border-radius:6px}
+      .drcal-title{font-family:var(--font-display);font-size:1.12rem;font-weight:800;line-height:1.15;letter-spacing:-.02em}
+      .drcal-sub{margin-top:.18rem;font-size:.8rem;line-height:1.35;color:var(--dim)}
+      .drcal-controls{display:flex;align-items:center;gap:.45rem}
+      .drcal-nav{display:flex;height:2.5rem;width:2.5rem;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);cursor:pointer;transition:transform .14s ease,border-color .14s ease}
+      .drcal-nav:hover{transform:translateY(-1px);border-color:color-mix(in srgb,var(--accent) 65%,var(--border))}
+      .drcal-nav:focus-visible,.drcal-today:focus-visible,.drcal-day:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+      .drcal-month{min-width:9.25rem;text-align:center;font-family:var(--font-display);font-size:.95rem;font-weight:800;letter-spacing:-.01em}
+      .drcal-today{min-height:2.5rem;border:0;border-radius:6px;padding:0 .85rem;font:inherit;font-size:.82rem;font-weight:800;cursor:pointer}
+      .drcal-weekdays{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:.35rem;margin-top:.95rem}
+      .drcal-weekdays span{padding:.2rem 0;text-align:center;font-size:.66rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--dim)}
+      .drcal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:.35rem;margin-top:.15rem}
+      .drcal-day{position:relative;display:flex;min-height:4.1rem;flex-direction:column;align-items:center;justify-content:center;border:1px solid color-mix(in srgb,var(--border) 88%,transparent);border-radius:6px;background:color-mix(in srgb,var(--surface) 72%,transparent);padding:.35rem;color:var(--text);font:inherit;text-align:center;cursor:pointer;transition:transform .14s ease,border-color .14s ease,box-shadow .14s ease,background-color .14s ease}
+      .drcal-day:hover{transform:translateY(-1px);border-color:color-mix(in srgb,var(--accent) 70%,var(--border))}
+      .drcal-day.is-outside{opacity:.36}
+      .drcal-day.has-data{border-color:color-mix(in srgb,#22c55e 48%,var(--border));background:linear-gradient(150deg,color-mix(in srgb,#22c55e 13%,var(--surface)),color-mix(in srgb,var(--surface) 78%,transparent))}
+      .drcal-day.is-today{border-color:#f5c518;background:linear-gradient(150deg,color-mix(in srgb,#ffd60a 24%,var(--surface)),color-mix(in srgb,var(--surface) 82%,transparent));box-shadow:0 10px 22px -16px #f5c518}
+      .drcal-day.is-selected{border-color:#22c55e;box-shadow:0 0 0 2px color-mix(in srgb,#22c55e 55%,transparent)}
+      .drcal-num{display:inline-flex;min-width:1.45rem;align-items:center;justify-content:center;border-radius:4px;padding:.08rem .25rem;font-family:var(--font-display);font-size:.92rem;font-weight:800;line-height:1.15;font-variant-numeric:tabular-nums}
+      .drcal-day.is-today .drcal-num{background:linear-gradient(100deg,#ffe97a,#ffd60a 55%,#f5b301);color:#141410}
+      .drcal-meta{position:absolute;left:50%;bottom:.38rem;display:flex;align-items:center;justify-content:center;gap:.3rem;transform:translateX(-50%);pointer-events:none}
+      .drcal-dot{height:.45rem;width:.45rem;flex-shrink:0;border-radius:9999px;background:#22c55e;box-shadow:0 0 8px #22c55e99}
+      .drcal-count{border:1px solid color-mix(in srgb,#22c55e 42%,var(--border));border-radius:9999px;background:color-mix(in srgb,#22c55e 14%,var(--surface));padding:.08rem .42rem;font-size:.68rem;font-weight:800;line-height:1.25;color:var(--accent-ink);font-variant-numeric:tabular-nums}
+      .drcal-legend{display:flex;flex-wrap:wrap;gap:.45rem 1.1rem;margin-top:.85rem;font-size:.75rem;font-weight:600;color:var(--dim)}
+      .drcal-legend span{display:inline-flex;align-items:center;gap:.4rem}
+      .drcal-today-swatch{height:.7rem;width:.7rem;border:1px solid #f5c518;border-radius:3px;background:color-mix(in srgb,#ffd60a 30%,var(--surface))}
+      .drcal-status{margin-top:.65rem;font-size:.8rem;font-weight:600;color:var(--dim)}
+      .drcal-status:empty{display:none}
+      .drcal-retry{margin-left:.5rem;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);padding:.3rem .65rem;font:inherit;font-size:.78rem;font-weight:700;cursor:pointer}
+      /* Day TOTAL REPORT popup */
+      .drcal-overlay{position:fixed;inset:0;z-index:85;display:flex;align-items:center;justify-content:center;padding:1rem;padding-bottom:calc(1rem + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
+      .drcal-backdrop{position:absolute;inset:0}
+      .drcal-panel{position:relative;display:flex;width:min(32rem,100%);max-height:85dvh;flex-direction:column;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text)}
+      .drcal-panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;padding:1rem 1.25rem .75rem}
+      .drcal-panel-title{display:flex;align-items:center;gap:.55rem;font-family:var(--font-display);font-size:1rem;font-weight:800;letter-spacing:.02em}
+      .drcal-panel-dot{height:.5rem;width:.5rem;flex-shrink:0;border-radius:9999px;background:var(--entry-accent,#f5c518);box-shadow:0 0 10px color-mix(in srgb,var(--entry-accent,#f5c518) 70%,transparent)}
+      .drcal-panel-sub{margin-top:.3rem;font-size:.8rem;line-height:1.45;color:var(--dim)}
+      .drcal-close{display:flex;height:2.35rem;width:2.35rem;flex-shrink:0;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:6px;background:transparent;color:var(--dim);cursor:pointer}
+      .drcal-panel-body{min-height:0;overflow-y:auto;padding:.25rem 1.25rem 1.25rem;font-size:.9rem;line-height:1.65}
+      .drcal-panel-body h3{font-size:.95rem;font-weight:800;line-height:1.5}
+      .drcal-h3-gap{margin-top:1.4rem}
+      .drcal-section-label{margin-top:.75rem;font-weight:700}
+      .drcal-line{margin-top:.35rem;overflow-wrap:anywhere}
+      .drcal-indent{margin-left:1.35rem}
+      .drcal-ink{font-weight:800;color:var(--entry-ink,var(--text))}
+      .drcal-dim{color:var(--dim)}
+      .drcal-empty{padding:2.2rem 0;text-align:center;color:var(--dim)}
+      .drcal-panel-foot{display:flex;align-items:center;gap:.8rem;border-top:1px solid var(--border);padding:.75rem 1.25rem calc(.75rem + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
+      .drcal-copy{min-height:2.75rem;border:0;border-radius:6px;padding:0 1.25rem;font:inherit;font-size:.9rem;font-weight:800;cursor:pointer}
+      .drcal-copy-status{font-size:.85rem;font-weight:700}
+      @media (max-width:560px){
+        .drcal{padding:.8rem}
+        .drcal-controls{width:100%;justify-content:space-between}
+        .drcal-month{min-width:7.8rem}
+        .drcal-grid,.drcal-weekdays{gap:.25rem}
+        .drcal-day{min-height:3.7rem;padding:.3rem .2rem}
+        .drcal-num{font-size:.88rem;min-width:1.3rem}
+        .drcal-meta{bottom:.3rem;gap:.24rem}
+        .drcal-count{font-size:.6rem;padding:.04rem .3rem}
+        .drot-pill{font-size:.6rem;padding:.04rem .34rem}
+        .drcal-panel-head,.drcal-panel-body,.drcal-panel-foot{padding-left:1rem;padding-right:1rem}
+      }
+      @media (prefers-reduced-motion:reduce){
+        .drg-btn,.drcal-nav,.drcal-day{transition:none}
+        .drg-btn:hover:not(:disabled),.drcal-nav:hover,.drcal-day:hover{transform:none}
+        .drg-spin{animation-duration:1.6s}
+      }
+
+      /* OT date page (Menu -> OT date) — template style, no blue.
+         Yellow = OT set, green = PAYED, red = Cancel OT. */
+      body.drot-open div[role="dialog"][aria-label="Menu"]{z-index:95}
+      body.drot-open:has(div[role="dialog"][aria-label="Menu"]) [data-generated-space-root]{position:relative;z-index:95}
+      .drot-page{position:fixed;inset:0;z-index:60;overflow-y:auto;background:var(--bg);color:var(--text)}
+      .drot-inner{margin:0 auto;width:100%;max-width:64rem;box-sizing:border-box;padding:1.25rem 1.25rem calc(4rem + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
+      @media (min-width:640px){.drot-inner{padding-left:2rem;padding-right:2rem}}
+      .drot-top{display:flex;align-items:center;justify-content:space-between;gap:.75rem}
+      .drot-date{font-size:.875rem;font-weight:600;color:var(--dim)}
+      .drot-top-btns{display:flex;align-items:center;gap:.5rem}
+      .drot-menu-btn{display:flex;min-height:2.75rem;align-items:center;gap:.625rem;border:1px solid var(--border);border-radius:9999px;background:var(--surface);color:var(--text);padding:0 1rem;font:inherit;font-size:.875rem;font-weight:600;cursor:pointer}
+      .drot-menu-lines{display:flex;flex-direction:column;gap:5px}
+      .drot-menu-lines span{display:block;height:2px;width:1.25rem;border-radius:9999px;background:var(--text)}
+      .drot-icon-btn{display:flex;height:2.75rem;width:2.75rem;flex-shrink:0;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:9999px;background:var(--surface);color:var(--dim);cursor:pointer}
+      .drot-menu-btn:focus-visible,.drot-icon-btn:focus-visible,.drot-hour:focus-visible,.drot-set:focus-visible,.drot-payed:focus-visible,.drot-cancel:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+      .drot-title{margin-top:2rem;font-family:var(--font-display);font-size:1.875rem;font-weight:800;line-height:1.15;letter-spacing:-.02em}
+      .drot-sub{margin-top:.5rem;line-height:1.5;color:var(--dim)}
+      .drot-summary{margin-top:1.6rem}
+      .drot-summary-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:.5rem;font-family:var(--font-display);font-size:1rem;font-weight:800;letter-spacing:-.01em}
+      .drot-summary-month{font-size:.82rem;font-weight:700;color:var(--dim)}
+      .drot-summary-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:.5rem;margin-top:.6rem}
+      .drot-cash-note{margin-top:.45rem;font-size:.72rem;font-weight:600;color:var(--dim)}
+      .drot-sum{border:1px solid var(--border);border-radius:6px;background:var(--surface);padding:.7rem .4rem;text-align:center}
+      .drot-sum-value{font-family:var(--font-display);font-size:1.35rem;font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums}
+      .drot-sum-label{margin-top:.2rem;font-size:.64rem;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:var(--dim)}
+      .drot-sum.is-set .drot-sum-value{color:#d9a400}
+      .drot-sum.is-payed .drot-sum-value{color:#22c55e}
+      .drot-sum.is-cancel .drot-sum-value{color:#ef4444}
+      .drot-sum.is-payed-money{border-color:color-mix(in srgb,#22c55e 55%,var(--border));background:linear-gradient(150deg,color-mix(in srgb,#22c55e 16%,var(--surface)),var(--surface))}
+      .drot-sum.is-payed-money .drot-sum-value{color:#22c55e}
+      .drot-sum.is-unpaid{border-color:color-mix(in srgb,#f5c518 55%,var(--border));background:linear-gradient(150deg,color-mix(in srgb,#ffd60a 16%,var(--surface)),var(--surface))}
+      .drot-sum.is-unpaid .drot-sum-value{color:#d9a400}
+      .drot-sum.is-unpaid .drot-sum-label{text-transform:none;letter-spacing:0;line-height:1.3}
+      .drot-sum.is-total{border-color:color-mix(in srgb,var(--accent) 65%,var(--border));background:linear-gradient(150deg,color-mix(in srgb,var(--accent) 20%,var(--surface)),var(--surface))}
+      .drot-sum.is-total .drot-sum-value{color:var(--text)}
+      .drot-cal{margin-top:1.25rem}
+      .drot-day.ot-set{border-color:#f5c518;background:linear-gradient(150deg,color-mix(in srgb,#ffd60a 36%,var(--surface)),color-mix(in srgb,#ffd60a 15%,var(--surface)))}
+      .drot-day.ot-payed{border-color:#22c55e;background:linear-gradient(150deg,color-mix(in srgb,#22c55e 34%,var(--surface)),color-mix(in srgb,#22c55e 14%,var(--surface)))}
+      .drot-day.ot-cancel{border-color:#ef4444;background:linear-gradient(150deg,color-mix(in srgb,#ef4444 32%,var(--surface)),color-mix(in srgb,#ef4444 13%,var(--surface)))}
+      .drot-day.is-today{box-shadow:0 0 0 2px color-mix(in srgb,#f5c518 65%,transparent)}
+      .drot-pill{border-radius:9999px;padding:.06rem .42rem;font-size:.64rem;font-weight:800;line-height:1.25;font-variant-numeric:tabular-nums;white-space:nowrap}
+      .drot-pill.is-set,.drot-chip.is-set{background:linear-gradient(100deg,#ffe97a,#ffd60a 55%,#f5b301);color:#141410}
+      .drot-pill.is-payed,.drot-chip.is-payed{background:linear-gradient(100deg,#4ade80,#22c55e 60%,#16a34a);color:#052e16}
+      .drot-pill.is-cancel,.drot-chip.is-cancel{background:linear-gradient(100deg,#f87171,#ef4444 60%,#dc2626);color:#fff}
+      .drot-swatch{height:.7rem;width:.7rem;flex-shrink:0;border:1px solid;border-radius:3px}
+      .drot-swatch.is-set{border-color:#f5c518;background:color-mix(in srgb,#ffd60a 45%,var(--surface))}
+      .drot-swatch.is-payed{border-color:#22c55e;background:color-mix(in srgb,#22c55e 45%,var(--surface))}
+      .drot-swatch.is-cancel{border-color:#ef4444;background:color-mix(in srgb,#ef4444 45%,var(--surface))}
+      /* OT date popup: Set OT big button, 9h / 12h under it;
+         noted date: PAYED + Cancel OT. */
+      .drot-overlay{position:fixed;inset:0;z-index:90;display:flex;align-items:center;justify-content:center;padding:1rem;padding-bottom:calc(1rem + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
+      .drot-panel{position:relative;width:min(26rem,100%);max-height:88dvh;overflow-y:auto;box-sizing:border-box;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);padding:1.25rem}
+      .drot-panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem}
+      .drot-panel-title{font-family:var(--font-display);font-size:1.15rem;font-weight:800;line-height:1.25;letter-spacing:-.01em}
+      .drot-panel-sub{margin-top:.3rem;font-size:.85rem;line-height:1.45;color:var(--dim)}
+      .drot-chip{display:inline-flex;margin-top:.6rem;border-radius:9999px;padding:.24rem .7rem;font-size:.8rem;font-weight:800}
+      .drot-actions{display:flex;gap:.6rem;margin-top:1.15rem}
+      .drot-payed,.drot-cancel{flex:1;min-height:3.2rem;border:0;border-radius:6px;font:inherit;font-size:1rem;font-weight:800;cursor:pointer;transition:filter .15s ease,transform .15s ease}
+      .drot-payed{background:linear-gradient(100deg,#4ade80 0%,#22c55e 60%,#16a34a 135%);color:#052e16;box-shadow:0 12px 26px -14px #22c55e}
+      .drot-cancel{background:linear-gradient(100deg,#f87171 0%,#ef4444 60%,#dc2626 135%);color:#fff;box-shadow:0 12px 26px -14px #ef4444}
+      .drot-payed:hover:not(:disabled),.drot-cancel:hover:not(:disabled){filter:brightness(1.07);transform:translateY(-1px)}
+      .drot-payed:disabled,.drot-cancel:disabled{opacity:.55;cursor:default}
+      .drot-set-block{margin-top:1.15rem}
+      .drot-set{display:block;width:100%;min-height:3.4rem;border:0;border-radius:6px;font:inherit;font-size:1.08rem;font-weight:800;cursor:pointer}
+      .drot-set:disabled{opacity:.65;cursor:wait}
+      .drot-hours{display:flex;gap:.6rem;margin-top:.6rem}
+      .drot-hour{flex:1;min-height:2.75rem;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit;font-size:1rem;font-weight:800;cursor:pointer;transition:border-color .15s ease,background-color .15s ease,transform .15s ease}
+      .drot-hour:hover:not(:disabled){transform:translateY(-1px);border-color:color-mix(in srgb,var(--accent) 70%,var(--border))}
+      .drot-hour.is-selected{border-color:#f5c518;background:linear-gradient(100deg,#ffe97a,#ffd60a 55%,#f5b301);color:#141410;box-shadow:0 10px 22px -14px #f5c518}
+      .drot-hour:disabled{opacity:.65;cursor:wait}
+      .drot-hint{margin-top:.65rem;text-align:center;font-size:.8rem;font-weight:600;line-height:1.45;color:var(--dim)}
+      .drot-error{margin-top:.8rem;border:1px solid var(--danger);border-radius:6px;padding:.6rem .75rem;font-size:.85rem;font-weight:700;line-height:1.45;color:var(--danger)}
+      @media (max-width:560px){
+        .drot-summary-grid{gap:.35rem}
+        .drot-sum{padding:.55rem .15rem}
+        .drot-sum-value{font-size:1.05rem}
+        .drot-sum-label{font-size:.56rem;letter-spacing:.04em}
+        .drot-panel{padding:1rem}
+      }
+      @media (prefers-reduced-motion:reduce){
+        .drot-payed,.drot-cancel,.drot-hour{transition:none}
+        .drot-payed:hover:not(:disabled),.drot-cancel:hover:not(:disabled),.drot-hour:hover:not(:disabled){transform:none}
+      }
+    </style>
+    <script>
+    /* Google login button + Setting build line + My report calendar.
+       The login itself lives in the data layer (window.__drGoogleLogin):
+       owner-only, same session + Drive token as Cloud data. The
+       calendar reads reports through the session-checked action and
+       reuses the TOTAL REPORT Khmer format for a single day. */
+    (function () {
+      "use strict";
+      var OWNER_EMAIL = "rxahunter@gmail.com";
+      var LIVE_ORIGIN = "https://rxaweb.github.io";
+      var KH_MONTHS = ["មករា", "កុម្ភៈ", "មីនា", "មេសា", "ឧសភា", "មិថុនា",
+        "កក្កដា", "សីហា", "កញ្ញា", "តុលា", "វិច្ឆិកា", "ធ្នូ"];
+
+      function esc(t) {
+        return String(t == null ? "" : t)
+          .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      }
+      function sessionToken() {
+        try {
+          return window.localStorage.getItem("daily-report-session") ||
+            window.sessionStorage.getItem("daily-report-session-tab") || "";
+        } catch (e) { return ""; }
+      }
+      function callAction(name, args) {
+        args = args || {};
+        args.sessionToken = sessionToken();
+        return window.fetch("./actions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ action: name, args: args })
+        }).then(function (r) { return r.json(); })
+          .then(function (j) {
+            if (j && j.error) throw new Error(j.error);
+            return j ? j.data : null;
+          });
+      }
+      function pad2(n) { return String(n).padStart(2, "0"); }
+      function dateKey(d) {
+        return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" +
+          pad2(d.getDate());
+      }
+      function parseKey(key) {
+        var p = String(key || "").split("-");
+        return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+      }
+      function khmerDate(key) {
+        var d = parseKey(key);
+        if (isNaN(d.getTime())) return key;
+        return "ថ្ងៃទី " + d.getDate() + " ខែ" + KH_MONTHS[d.getMonth()] +
+          " ឆ្នាំ " + d.getFullYear();
+      }
+
+      /* ---------- Continue with Google ---------- */
+      var googleBusy = false;
+      var googleDone = false;
+      var googleMessage = { text: "", ok: false };
+
+      function googleLogoSvg() {
+        /* Google G shape in Kai's palette: yellow, red, green, black. */
+        return '<svg width="21" height="21" viewBox="0 0 48 48" aria-hidden="true">' +
+          '<path fill="#f5c518" d="M43.611 20.083H42V20H24v8h11.303c-1.649 4.657-6.08 8-11.303 8-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/>' +
+          '<path fill="#dc2626" d="M6.306 14.691l6.571 4.819C14.655 15.108 18.961 12 24 12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 16.318 4 9.656 8.337 6.306 14.691z"/>' +
+          '<path fill="#16a34a" d="M24 44c5.166 0 9.86-1.977 13.409-5.192l-6.19-5.238C29.211 35.091 26.715 36 24 36c-5.202 0-9.619-3.317-11.283-7.946l-6.522 5.025C9.505 39.556 16.227 44 24 44z"/>' +
+          '<path fill="#141410" d="M43.611 20.083H42V20H24v8h11.303c-1.649 4.657-6.08 8-11.303 8c-5.016 0-9.287-3.105-11.024-7.407l-6.522 5.025C9.974 35.764 16.612 44 24 44c11.045 0 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/>' +
+          '</svg>';
+      }
+      function renderGoogleState(wrap) {
+        if (!wrap) return;
+        var signature = [googleBusy ? 1 : 0, googleDone ? 1 : 0,
+          googleMessage.ok ? 1 : 0, googleMessage.text].join("|");
+        if (wrap.getAttribute("data-drg-state") === signature) return;
+        wrap.setAttribute("data-drg-state", signature);
+        var btn = wrap.querySelector("[data-drg-btn]");
+        var label = wrap.querySelector("[data-drg-label]");
+        var sub = wrap.querySelector("[data-drg-sub]");
+        var arrow = wrap.querySelector("[data-drg-arrow]");
+        var msg = wrap.querySelector("[data-drg-msg]");
+        if (btn) btn.disabled = googleBusy || googleDone;
+        if (label) {
+          label.textContent = googleDone ? "Opening your Daily Report…"
+            : googleBusy ? "Connecting Google…"
+            : "Continue with Google";
+        }
+        if (sub) {
+          sub.textContent = googleBusy || googleDone
+            ? "Checking owner account · connecting Cloud + Drive"
+            : OWNER_EMAIL + " · Cloud + Drive connect together";
+        }
+        if (arrow) {
+          arrow.innerHTML = googleBusy || googleDone
+            ? '<span class="drg-spin" aria-hidden="true"></span>'
+            : '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+        }
+        if (msg) {
+          msg.textContent = googleMessage.text || "";
+          msg.className = "drg-msg" +
+            (googleMessage.text ? " show" : "") +
+            (googleMessage.ok ? " ok" : "");
+          msg.setAttribute("role", googleMessage.ok ? "status" : "alert");
+        }
+      }
+      function onGoogleClick(wrap) {
+        if (googleBusy || googleDone) return;
+        var form = wrap.closest("form");
+        var rememberBox = form
+          ? form.querySelector('input[type="checkbox"]') : null;
+        var remember = rememberBox ? rememberBox.checked : true;
+        googleBusy = true;
+        googleMessage = { text: "", ok: false };
+        renderGoogleState(wrap);
+        var login = window.__drGoogleLogin;
+        if (!login) {
+          googleBusy = false;
+          googleMessage = {
+            text: "Google login is not ready. Refresh the web and try again.",
+            ok: false
+          };
+          renderGoogleState(wrap);
+          return;
+        }
+        login(remember).then(function (result) {
+          if (!result || !result.ok) {
+            throw new Error((result && result.error) ||
+              "Google sign-in did not finish. Try again.");
+          }
+          googleBusy = false;
+          googleDone = true;
+          googleMessage = {
+            text: "Welcome back, Kai. Opening your Daily Report…",
+            ok: true
+          };
+          try {
+            window.localStorage.removeItem("daily-report-session");
+            window.sessionStorage.removeItem("daily-report-session-tab");
+            if (remember) {
+              window.localStorage.setItem(
+                "daily-report-session", result.sessionToken);
+            } else {
+              window.sessionStorage.setItem(
+                "daily-report-session-tab", result.sessionToken);
+            }
+          } catch (e) {}
+          renderGoogleState(wrap);
+          window.setTimeout(function () {
+            window.location.reload();
+          }, 450);
+        }).catch(function (err) {
+          googleBusy = false;
+          googleMessage = {
+            text: err && err.message
+              ? err.message : "Google sign-in did not finish. Try again.",
+            ok: false
+          };
+          renderGoogleState(wrap);
+          var btn = wrap.querySelector("[data-drg-btn]");
+          if (btn) btn.focus();
+        });
+      }
+      function ensureGoogleLogin() {
+        var card = document.querySelector(".auth-card");
+        var wrap = document.querySelector("[data-drg-wrap]");
+        if (!card) {
+          if (wrap) wrap.remove();
+          return;
+        }
+        var heading = card.querySelector("h1");
+        var form = card.querySelector("form");
+        var username = card.querySelector("#auth-username");
+        if (!heading || heading.textContent.trim() !== "Login" ||
+            !form || !username) {
+          if (wrap) wrap.remove();
+          return;
+        }
+        if (!wrap || wrap.parentNode !== form) {
+          if (wrap) wrap.remove();
+          wrap = document.createElement("div");
+          wrap.className = "drg-wrap";
+          wrap.setAttribute("data-drg-wrap", "1");
+          var preview = window.location.origin !== LIVE_ORIGIN;
+          wrap.innerHTML =
+            '<div class="drg-divider" aria-hidden="true"><span>or</span></div>' +
+            '<button type="button" class="drg-btn" data-drg-btn ' +
+              'aria-label="Continue with Google">' +
+              '<span class="drg-g" aria-hidden="true">' +
+                googleLogoSvg() + '</span>' +
+              '<span class="drg-btn-text">' +
+                '<span class="drg-btn-main" data-drg-label>Continue with Google</span>' +
+                '<span class="drg-btn-sub" data-drg-sub></span>' +
+              '</span>' +
+              '<span class="drg-arrow" data-drg-arrow aria-hidden="true"></span>' +
+            '</button>' +
+            '<p class="drg-msg" data-drg-msg aria-live="polite"></p>' +
+            '<p class="drg-hint">' +
+              (preview
+                ? "Preview only — Google login works on rxaweb.github.io"
+                : "Owner Google account only · username + password still works") +
+            '</p>';
+          wrap.querySelector("[data-drg-btn]")
+            .addEventListener("click", function () {
+              onGoogleClick(wrap);
+            });
+          form.appendChild(wrap);
+        }
+        var forgot = null;
+        var buttons = form.querySelectorAll("button");
+        for (var i = 0; i < buttons.length; i++) {
+          if (buttons[i].textContent.trim() === "Forgot password?") {
+            forgot = buttons[i];
+            break;
+          }
+        }
+        if (forgot && wrap.nextElementSibling !== forgot) {
+          form.insertBefore(wrap, forgot);
+        } else if (!forgot && form.lastElementChild !== wrap) {
+          form.appendChild(wrap);
+        }
+        renderGoogleState(wrap);
+      }
+
+      /* ---------- Setting build line ---------- */
+      function ensureBuildLine() {
+        var dialog = document.querySelector(
+          'div[role="dialog"][aria-label="Setting"]');
+        var existing = document.querySelector("[data-dr-build]");
+        if (!dialog) {
+          if (existing) existing.remove();
+          return;
+        }
+        var logoutBtn = dialog.querySelector('button[aria-label="Logout"]');
+        if (!logoutBtn || !logoutBtn.parentNode) {
+          if (existing) existing.remove();
+          return;
+        }
+        var container = logoutBtn.parentNode;
+        if (!existing) {
+          existing = document.createElement("p");
+          existing.className = "dr-build";
+          existing.setAttribute("data-dr-build", "1");
+          existing.innerHTML =
+            '<span class="dr-build-dot" aria-hidden="true"></span>' +
+            '<span>' + esc(window.__drBuild ||
+              "Build 2027-01-01 · Calendar only OT + My report · OT money · OT 9h") +
+            '</span>';
+        }
+        if (existing.parentNode !== container ||
+            container.lastElementChild !== existing) {
+          container.appendChild(existing);
+        }
+      }
+
+      /* ---------- Report calendar ---------- */
+      var today = new Date();
+      var viewYear = today.getFullYear();
+      var viewMonth = today.getMonth();
+      var selectedKey = dateKey(today);
+      var calendarMain = null;
+      var reports = [];
+      var reportsVersion = 0;
+      var reportsFetchedAt = 0;
+      var reportsStale = true;
+      var reportsLoading = false;
+      var reportsError = "";
+      var lastCalendarSignature = "";
+      var dayOverlay = null;
+      var dayTrigger = null;
+      var previousBodyOverflow = "";
+
+      function reportCounts(dayReports) {
+        var eventCount = 0, videoCount = 0, photoCount = 0;
+        dayReports.forEach(function (r) {
+          var media = Array.isArray(r.media) ? r.media : [];
+          var titledPhotos = media.filter(function (m) {
+            return m.kind === "photo" && String(m.title || "").trim();
+          }).length;
+          var hasEvent = !!String(r.eventName || "").trim() ||
+            !!String(r.eventRole || "").trim() ||
+            !!String(r.eventDetail || "").trim();
+          eventCount += Math.max(titledPhotos, hasEvent ? 1 : 0);
+          media.forEach(function (m) {
+            if (m.kind === "video") videoCount += Number(m.count) || 0;
+            else photoCount += Number(m.count) || 0;
+          });
+        });
+        return {
+          eventCount: eventCount,
+          videoCount: videoCount,
+          photoCount: photoCount,
+          total: eventCount + videoCount + photoCount
+        };
+      }
+      function dayHasData(dayReports) {
+        return dayReports.some(function (r) {
+          return !!String(r.eventName || "").trim() ||
+            !!String(r.eventRole || "").trim() ||
+            !!String(r.eventDetail || "").trim() ||
+            (Array.isArray(r.media) && r.media.length > 0);
+        });
+      }
+      function reportsByDate() {
+        var map = {};
+        reports.forEach(function (r) {
+          if (!r || !r.reportDate) return;
+          if (!map[r.reportDate]) map[r.reportDate] = [];
+          map[r.reportDate].push(r);
+        });
+        return map;
+      }
+      function buildDayReport(key) {
+        var dayReports = (reportsByDate()[key] || []).slice()
+          .sort(function (a, b) { return (a.id || 0) - (b.id || 0); });
+        var workEntries = [];
+        dayReports.forEach(function (r) {
+          var work = [String(r.eventName || "").trim(),
+            String(r.eventDetail || "").trim()]
+            .filter(Boolean).join(" : ") ||
+            String(r.eventRole || "").trim();
+          if (work) workEntries.push({ date: r.reportDate, work: work });
+        });
+        var categories = [
+          { category: "highlight", label: "Highlights",
+            variant: "saved-entry-yellow", total: 0, entries: [] },
+          { category: "video", label: "វីដេអូពេញ",
+            variant: "saved-entry-green", total: 0, entries: [] },
+          { category: "marketing", label: "វីដេអូ Digital Marketing",
+            variant: "saved-entry-red", total: 0, entries: [] }
+        ];
+        var photoEdited = 0;
+        dayReports.forEach(function (r) {
+          var media = (Array.isArray(r.media) ? r.media : [])
+            .slice().reverse();
+          media.forEach(function (m) {
+            if (m.kind === "photo") {
+              photoEdited += Number(m.editedCount) || 0;
+              return;
+            }
+            var cat = m.category === "highlight" ||
+              m.category === "marketing" ? m.category : "video";
+            var bucket = categories.filter(function (c) {
+              return c.category === cat;
+            })[0];
+            if (!bucket) return;
+            var name = String(m.title || m.fileName || "Video").trim() ||
+              "Video";
+            bucket.entries.push({
+              id: m.id,
+              name: name.indexOf("វីដេអូ") === 0 ? name : "វីដេអូ" + name
+            });
+            bucket.total += Number(m.count) || 0;
+          });
+        });
+        var emptyEditing = workEntries.length === 0 &&
+          dayReports.every(function (r) {
+            return !Array.isArray(r.media) || r.media.length === 0;
+          });
+        var lines = ["១. ការងារថតរូប និងវីដេអូ (Outdoor Mission)", "",
+          "•ឈ្មោះកម្មវិធី", ""];
+        if (workEntries.length === 0) lines.push("no data......");
+        else {
+          workEntries.forEach(function (entry) {
+            lines.push("-" + khmerDate(entry.date) + " : " + entry.work);
+          });
+        }
+        lines.push("", "២. ការងារកែសម្រួល (Editing)", "",
+          "• ចំនួនវីដេអូដែលបានកាត់រួច:");
+        if (emptyEditing) {
+          lines.push("no data......");
+        } else {
+          categories.forEach(function (cat) {
+            lines.push("-" + cat.label + " : " + cat.total);
+            var indent = cat.category === "highlight" ? "     " : "      ";
+            cat.entries.forEach(function (entry) {
+              lines.push(indent + "- " + entry.name);
+            });
+          });
+          lines.push("-រូបភាពដែរបានកែសម្រួលរួច : " + photoEdited);
+        }
+        return {
+          reports: dayReports,
+          workEntries: workEntries,
+          categories: categories,
+          photoEdited: photoEdited,
+          emptyEditing: emptyEditing,
+          hasData: dayHasData(dayReports),
+          counts: reportCounts(dayReports),
+          copyText: lines.join("\n")
+        };
+      }
+      function fetchReports() {
+        if (reportsLoading || !sessionToken()) return;
+        reportsLoading = true;
+        reportsError = "";
+        renderCalendar();
+        callAction("listReports", { limit: 5000 })
+          .then(function (data) {
+            reports = data && Array.isArray(data.reports)
+              ? data.reports : [];
+            reportsFetchedAt = Date.now();
+            reportsStale = false;
+            reportsVersion += 1;
+          })
+          .catch(function (err) {
+            reportsError = err && err.message
+              ? err.message : "Could not load reports.";
+            reportsStale = false;
+          })
+          .then(function () {
+            reportsLoading = false;
+            renderCalendar();
+          });
+      }
+      function calendarSection() {
+        var main = document.querySelector('main[aria-label="My report"]');
+        return main ? main.querySelector("[data-drcal]") : null;
+      }
+      function renderCalendar() {
+        var section = calendarSection();
+        if (!section) return;
+        var signature = [viewYear, viewMonth, selectedKey,
+          reportsVersion, reportsLoading ? 1 : 0, reportsError].join("|");
+        if (signature === lastCalendarSignature) return;
+        lastCalendarSignature = signature;
+        var monthDate = new Date(viewYear, viewMonth, 1);
+        var monthLabel = monthDate.toLocaleDateString("en-US", {
+          month: "long", year: "numeric"
+        });
+        var monthEl = section.querySelector("[data-drcal-month]");
+        if (monthEl) monthEl.textContent = monthLabel;
+        var byDate = reportsByDate();
+        var todayKey = dateKey(new Date());
+        var first = new Date(viewYear, viewMonth, 1);
+        var offset = (first.getDay() + 6) % 7;
+        var start = new Date(viewYear, viewMonth, 1 - offset);
+        var html = "";
+        for (var i = 0; i < 42; i++) {
+          var d = new Date(start.getFullYear(), start.getMonth(),
+            start.getDate() + i);
+          var key = dateKey(d);
+          var dayReports = byDate[key] || [];
+          var has = dayHasData(dayReports);
+          var counts = reportCounts(dayReports);
+          var classes = "drcal-day" +
+            (d.getMonth() !== viewMonth ? " is-outside" : "") +
+            (has ? " has-data" : "") +
+            (key === todayKey ? " is-today" : "") +
+            (key === selectedKey ? " is-selected" : "");
+          var label = d.toLocaleDateString("en-US", {
+            weekday: "long", day: "numeric", month: "long", year: "numeric"
+          }) + (key === todayKey ? ", today" : "") +
+            (has ? ", " + counts.total + " total report" : ", no data");
+          html += '<button type="button" class="' + classes + '" ' +
+            'data-drcal-day="' + key + '" aria-label="' + esc(label) + '"' +
+            (key === selectedKey ? ' aria-pressed="true"' : "") + '>' +
+            '<span class="drcal-num">' + d.getDate() + '</span>' +
+            '<span class="drcal-meta">' +
+              (has
+                ? '<span class="drcal-dot" aria-hidden="true"></span>' +
+                  '<span class="drcal-count">' + counts.total + '</span>'
+                : "") +
+            '</span></button>';
+        }
+        var grid = section.querySelector("[data-drcal-grid]");
+        if (grid) grid.innerHTML = html;
+        var status = section.querySelector("[data-drcal-status]");
+        if (status) {
+          if (reportsLoading) {
+            status.textContent = "Loading your report days…";
+          } else if (reportsError) {
+            status.innerHTML = esc(reportsError) +
+              '<button type="button" class="drcal-retry" ' +
+              'data-drcal-retry>Try again</button>';
+          } else {
+            status.textContent = "";
+          }
+        }
+      }
+      function createCalendarSection() {
+        var section = document.createElement("section");
+        section.className = "settings-scale drcal page-pop page-pop-3";
+        section.setAttribute("data-drcal", "1");
+        section.setAttribute("aria-label", "Report calendar");
+        section.innerHTML =
+          '<div class="drcal-inner">' +
+            '<div class="drcal-head">' +
+              '<div class="drcal-title-wrap">' +
+                '<span class="btn-cool drcal-icon" aria-hidden="true">' +
+                  '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>' +
+                '</span>' +
+                '<div>' +
+                  '<h2 class="drcal-title">Report calendar</h2>' +
+                  '<p class="drcal-sub">Tap a day to see what you did</p>' +
+                '</div>' +
+              '</div>' +
+              '<div class="drcal-controls">' +
+                '<button type="button" class="drcal-nav" data-drcal-prev ' +
+                  'aria-label="Previous month">' +
+                  '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>' +
+                '</button>' +
+                '<p class="drcal-month" data-drcal-month aria-live="polite"></p>' +
+                '<button type="button" class="drcal-nav" data-drcal-next ' +
+                  'aria-label="Next month">' +
+                  '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>' +
+                '</button>' +
+                '<button type="button" class="btn-cool drcal-today" ' +
+                  'data-drcal-today>Today</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="drcal-weekdays" aria-hidden="true">' +
+              '<span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span>' +
+              '<span>Fri</span><span>Sat</span><span>Sun</span>' +
+            '</div>' +
+            '<div class="drcal-grid" data-drcal-grid></div>' +
+            '<div class="drcal-legend">' +
+              '<span><span class="drcal-dot" aria-hidden="true"></span>' +
+                'Day with report · number = total</span>' +
+              '<span><span class="drcal-today-swatch" aria-hidden="true"></span>' +
+                'Today</span>' +
+            '</div>' +
+            '<p class="drcal-status" data-drcal-status role="status" ' +
+              'aria-live="polite"></p>' +
+          '</div>';
+        section.addEventListener("click", function (e) {
+          var dayBtn = e.target.closest("[data-drcal-day]");
+          if (dayBtn) {
+            openDay(dayBtn.getAttribute("data-drcal-day"), dayBtn);
+            return;
+          }
+          if (e.target.closest("[data-drcal-prev]")) {
+            viewMonth -= 1;
+            if (viewMonth < 0) { viewMonth = 11; viewYear -= 1; }
+            renderCalendar();
+          } else if (e.target.closest("[data-drcal-next]")) {
+            viewMonth += 1;
+            if (viewMonth > 11) { viewMonth = 0; viewYear += 1; }
+            renderCalendar();
+          } else if (e.target.closest("[data-drcal-today]")) {
+            var now = new Date();
+            viewYear = now.getFullYear();
+            viewMonth = now.getMonth();
+            selectedKey = dateKey(now);
+            renderCalendar();
+          } else if (e.target.closest("[data-drcal-retry]")) {
+            reportsStale = true;
+            fetchReports();
+          }
+        });
+        return section;
+      }
+      /* The app reuses one <main> across pages and only swaps its
+         aria-label + React children, so a calendar node appended
+         on My report would otherwise stay visible at the bottom
+         of SAVE DOCUMENT / Daily Report / Welcome. Remove every
+         report-calendar node that is not inside the current
+         My report <main> (all of them when that page is gone). */
+      function removeStrayCalendars(keepMain) {
+        var sections = document.querySelectorAll("[data-drcal]");
+        var kept = false;
+        for (var i = 0; i < sections.length; i++) {
+          if (keepMain && !kept &&
+              sections[i].parentNode === keepMain) {
+            kept = true;
+          } else {
+            sections[i].remove();
+            lastCalendarSignature = "";
+          }
+        }
+      }
+      function ensureCalendar() {
+        var main = document.querySelector('main[aria-label="My report"]');
+        if (!main) {
+          if (dayOverlay) closeDay();
+          removeStrayCalendars(null);
+          calendarMain = null;
+          return;
+        }
+        removeStrayCalendars(main);
+        if (calendarMain !== main) {
+          calendarMain = main;
+          reportsStale = true;
+          lastCalendarSignature = "";
+        }
+        var section = main.querySelector("[data-drcal]");
+        if (!section) {
+          section = createCalendarSection();
+          main.appendChild(section);
+          lastCalendarSignature = "";
+        } else if (main.lastElementChild !== section) {
+          main.appendChild(section);
+        }
+        if (reportsStale || Date.now() - reportsFetchedAt > 20000) {
+          fetchReports();
+        }
+        renderCalendar();
+      }
+      function dayReportHtml(report) {
+        if (!report.hasData) {
+          return '<p class="drcal-empty">no data......</p>';
+        }
+        var html =
+          '<h3 lang="km" class="font-khmer">' +
+            '១. ការងារថតរូប និងវីដេអូ (Outdoor Mission)</h3>' +
+          '<p class="drcal-section-label font-khmer" lang="km">•ឈ្មោះកម្មវិធី</p>';
+        if (report.workEntries.length === 0) {
+          html += '<p class="drcal-line drcal-dim">no data......</p>';
+        } else {
+          report.workEntries.forEach(function (entry) {
+            html += '<p class="drcal-line font-khmer" lang="km">' +
+              '<span class="drcal-ink">-' + esc(khmerDate(entry.date)) +
+              '</span><span class="drcal-dim"> : </span>' +
+              esc(entry.work) + '</p>';
+          });
+        }
+        html += '<h3 lang="km" class="font-khmer drcal-h3-gap">' +
+            '២. ការងារកែសម្រួល (Editing)</h3>' +
+          '<p class="drcal-section-label font-khmer" lang="km">' +
+            '• ចំនួនវីដេអូដែលបានកាត់រួច:</p>';
+        if (report.emptyEditing) {
+          html += '<p class="drcal-line drcal-dim">no data......</p>';
+        } else {
+          report.categories.forEach(function (cat) {
+            html += '<div class="' + cat.variant + '">' +
+              '<p class="drcal-line font-khmer" lang="km">' +
+                '<span class="drcal-ink">-' + esc(cat.label) + '</span>' +
+                '<span class="drcal-dim"> : </span>' +
+                '<span class="drcal-ink">' + cat.total + '</span></p>';
+            cat.entries.forEach(function (entry) {
+              html += '<p class="drcal-line drcal-indent font-khmer" ' +
+                'lang="km">- ' + esc(entry.name) + '</p>';
+            });
+            html += '</div>';
+          });
+          html += '<p class="drcal-line saved-entry-red font-khmer" lang="km">' +
+            '<span class="drcal-ink">-រូបភាពដែរបានកែសម្រួលរួច</span>' +
+            '<span class="drcal-dim"> : </span>' +
+            '<span class="drcal-ink">' + report.photoEdited + '</span></p>';
+        }
+        return html;
+      }
+      function closeDay() {
+        if (!dayOverlay) return;
+        var overlay = dayOverlay;
+        dayOverlay = null;
+        document.removeEventListener("keydown", onDayKeydown, true);
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+        document.body.style.overflow = previousBodyOverflow;
+        var trigger = dayTrigger;
+        dayTrigger = null;
+        if (trigger && document.body.contains(trigger)) trigger.focus();
+      }
+      function onDayKeydown(e) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          closeDay();
+        }
+      }
+      function copyDayReport(text, statusEl) {
+        function done(ok) {
+          if (!statusEl) return;
+          statusEl.textContent = ok ? "Copied ✓" : "Copy failed — try again";
+          statusEl.style.color = ok ? "var(--accent-ink)" : "var(--dim)";
+          window.setTimeout(function () {
+            if (statusEl) statusEl.textContent = "";
+          }, 2500);
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text)
+            .then(function () { done(true); })
+            .catch(function () { fallbackCopy(); });
+        } else {
+          fallbackCopy();
+        }
+        function fallbackCopy() {
+          var ta = document.createElement("textarea");
+          ta.value = text;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          var ok = false;
+          try { ok = document.execCommand("copy"); } catch (e) {}
+          ta.remove();
+          done(ok);
+        }
+      }
+      function openDay(key, trigger) {
+        if (!key) return;
+        selectedKey = key;
+        renderCalendar();
+        closeDay();
+        var report = buildDayReport(key);
+        var d = parseKey(key);
+        var dateLabel = d.toLocaleDateString("en-US", {
+          weekday: "short", day: "numeric", month: "long", year: "numeric"
+        });
+        var overlay = document.createElement("div");
+        overlay.className = "drcal-overlay";
+        overlay.innerHTML =
+          '<div class="menu-backdrop drcal-backdrop" data-drcal-backdrop ' +
+            'aria-hidden="true"></div>' +
+          '<section class="total-popup total-popup-panel ' +
+            'saved-entry-neutral drcal-panel" role="dialog" ' +
+            'aria-modal="true" aria-label="TOTAL REPORT ' +
+            esc(dateLabel) + '">' +
+            '<header class="drcal-panel-head">' +
+              '<div style="min-width:0">' +
+                '<h2 class="drcal-panel-title">' +
+                  '<span class="drcal-panel-dot" aria-hidden="true"></span>' +
+                  'TOTAL REPORT</h2>' +
+                '<p class="drcal-panel-sub">Total Report : ' +
+                  '<strong>' + report.counts.total + '</strong> · ' +
+                  esc(dateLabel) + '<br>' +
+                  '<span class="font-khmer" lang="km">' +
+                    esc(khmerDate(key)) + '</span></p>' +
+              '</div>' +
+              '<button type="button" class="total-popup-close drcal-close" ' +
+                'data-drcal-close aria-label="Close TOTAL REPORT details">' +
+                '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" ' +
+                  'stroke="currentColor" stroke-width="2.2" ' +
+                  'stroke-linecap="round" aria-hidden="true">' +
+                  '<path d="M5 5l14 14M19 5L5 19"/></svg>' +
+              '</button>' +
+            '</header>' +
+            '<div class="drcal-panel-body">' + dayReportHtml(report) +
+            '</div>' +
+            '<footer class="drcal-panel-foot">' +
+              '<button type="button" class="btn-cool drcal-copy" ' +
+                'data-drcal-copy aria-label="Copy report">Copy report</button>' +
+              '<span class="drcal-copy-status" data-drcal-copy-status ' +
+                'role="status" aria-live="polite"></span>' +
+            '</footer>' +
+          '</section>';
+        dayOverlay = overlay;
+        dayTrigger = trigger || null;
+        previousBodyOverflow = document.body.style.overflow;
+        document.body.style.overflow = "hidden";
+        document.body.appendChild(overlay);
+        overlay.querySelector("[data-drcal-close]")
+          .addEventListener("click", closeDay);
+        overlay.querySelector("[data-drcal-backdrop]")
+          .addEventListener("click", closeDay);
+        overlay.querySelector("[data-drcal-copy]")
+          .addEventListener("click", function () {
+            copyDayReport(report.copyText,
+              overlay.querySelector("[data-drcal-copy-status]"));
+          });
+        document.addEventListener("keydown", onDayKeydown, true);
+        var closeBtn = overlay.querySelector("[data-drcal-close]");
+        if (closeBtn) closeBtn.focus();
+      }
+
+
+      /* ---------- OT date page (Menu -> OT date) ----------
+         Normal date: big Set OT button, 9h / 12h small buttons
+         under it — tap the hour, then Set OT (yellow). Noted
+         date: PAYED (green) / Cancel OT (red). Green and red
+         dates reopen so the status can change back. Data goes
+         through the session-checked actions, so it saves in
+         this browser and in the Google Drive cloud file. */
+      var otOpen = false;
+      var otPage = null;
+      var otPopup = null;
+      var otData = {};
+      var otLoading = false;
+      var otError = "";
+      var otMsg = "";
+      var otViewYear = new Date().getFullYear();
+      var otViewMonth = new Date().getMonth();
+      var otSelectedKey = dateKey(new Date());
+      var otPopupKey = "";
+      var otPopupHours = 9;
+      var otBusy = false;
+      var otPopupError = "";
+      var otPrevOverflow = "";
+      var OT_LABEL = { set: "OT set", payed: "PAYED", cancel: "Cancel OT" };
+
+      function otEntry(key) {
+        return otData[key] || null;
+      }
+      function otDateLabel(key) {
+        return parseKey(key).toLocaleDateString("en-US", {
+          weekday: "short", day: "numeric", month: "long",
+          year: "numeric"
+        });
+      }
+      /* Kai's OT money rates: 9h = $15, 12h = $8.
+         PAYED $ = green PAYED days, មិនទាន់ទូទាត់ $ = yellow
+         OT-set days not paid yet, TOTAL $ = both together.
+         Cancel days earn nothing and count in none of them. */
+      var OT_CASH = { 9: 15, 12: 8 };
+      function otMonthSummary() {
+        var prefix = otViewYear + "-" + pad2(otViewMonth + 1) + "-";
+        var sum = { days: 0, hours: 0, payed: 0, cancel: 0,
+          payedCash: 0, unpaidCash: 0, totalCash: 0 };
+        Object.keys(otData).forEach(function (key) {
+          if (key.indexOf(prefix) !== 0) return;
+          var entry = otData[key];
+          if (entry.status === "cancel") {
+            sum.cancel += 1;
+          } else {
+            var money = OT_CASH[Number(entry.hours)] || 0;
+            sum.days += 1;
+            sum.hours += Number(entry.hours) || 0;
+            sum.totalCash += money;
+            if (entry.status === "payed") {
+              sum.payed += 1;
+              sum.payedCash += money;
+            } else {
+              sum.unpaidCash += money;
+            }
+          }
+        });
+        return sum;
+      }
+      function renderOt() {
+        if (!otPage) return;
+        var monthDate = new Date(otViewYear, otViewMonth, 1);
+        var monthLabel = monthDate.toLocaleDateString("en-US", {
+          month: "long", year: "numeric"
+        });
+        var monthEl = otPage.querySelector("[data-drot-month]");
+        if (monthEl) monthEl.textContent = monthLabel;
+        var sumMonth = otPage.querySelector("[data-drot-sum-month]");
+        if (sumMonth) sumMonth.textContent = monthLabel;
+        var sum = otMonthSummary();
+        [["days", sum.days], ["hours", sum.hours],
+         ["payed-cash", "$" + sum.payedCash],
+         ["unpaid-cash", "$" + sum.unpaidCash],
+         ["total-cash", "$" + sum.totalCash]
+        ].forEach(function (pair) {
+          var el = otPage.querySelector(
+            '[data-drot-sum="' + pair[0] + '"]');
+          if (el) el.textContent = pair[1];
+        });
+        var todayKey = dateKey(new Date());
+        var first = new Date(otViewYear, otViewMonth, 1);
+        var offset = (first.getDay() + 6) % 7;
+        var start = new Date(otViewYear, otViewMonth, 1 - offset);
+        var html = "";
+        for (var i = 0; i < 42; i++) {
+          var d = new Date(start.getFullYear(), start.getMonth(),
+            start.getDate() + i);
+          var key = dateKey(d);
+          var entry = otEntry(key);
+          var classes = "drcal-day drot-day" +
+            (d.getMonth() !== otViewMonth ? " is-outside" : "") +
+            (entry ? " ot-" + entry.status : "") +
+            (key === todayKey ? " is-today" : "") +
+            (key === otSelectedKey ? " is-selected" : "");
+          var label = d.toLocaleDateString("en-US", {
+            weekday: "long", day: "numeric", month: "long",
+            year: "numeric"
+          }) + (key === todayKey ? ", today" : "") +
+            (entry
+              ? ", " + OT_LABEL[entry.status] + ", " +
+                entry.hours + " hours"
+              : ", tap to set OT");
+          html += '<button type="button" class="' + classes + '" ' +
+            'data-drot-day="' + key + '" aria-label="' +
+            esc(label) + '"' +
+            (key === otSelectedKey ? ' aria-pressed="true"' : "") +
+            '><span class="drcal-num">' + d.getDate() + '</span>' +
+            '<span class="drcal-meta">' +
+              (entry
+                ? '<span class="drot-pill is-' + entry.status + '">' +
+                  entry.hours + 'h</span>'
+                : "") +
+            '</span></button>';
+        }
+        var grid = otPage.querySelector("[data-drot-grid]");
+        if (grid) grid.innerHTML = html;
+        var status = otPage.querySelector("[data-drot-status]");
+        if (status) {
+          if (otLoading) {
+            status.textContent = "Loading your OT dates…";
+          } else if (otError) {
+            status.innerHTML = esc(otError) +
+              '<button type="button" class="drcal-retry" ' +
+              'data-drot-retry>Try again</button>';
+          } else {
+            status.textContent = otMsg;
+          }
+        }
+      }
+      function fetchOt() {
+        if (otLoading) return;
+        otLoading = true;
+        otError = "";
+        renderOt();
+        callAction("listOtDates", {}).then(function (data) {
+          otData = (data && data.ot) || {};
+        }).catch(function (err) {
+          otError = err && err.message
+            ? err.message : "Could not load your OT dates.";
+        }).then(function () {
+          otLoading = false;
+          renderOt();
+        });
+      }
+      function buildOtPage() {
+        var page = document.createElement("div");
+        page.className = "drot-page";
+        page.setAttribute("role", "dialog");
+        page.setAttribute("aria-modal", "true");
+        page.setAttribute("aria-label", "OT date");
+        page.innerHTML =
+          '<div class="drot-inner">' +
+            '<div class="drot-top">' +
+              '<p class="drot-date">' + esc(new Date()
+                .toLocaleDateString("en-US", {
+                  weekday: "short", day: "numeric", month: "short",
+                  year: "numeric"
+                })) + '</p>' +
+              '<div class="drot-top-btns">' +
+                '<button type="button" class="drot-menu-btn" ' +
+                  'data-drot-menu-open aria-label="Open menu">' +
+                  '<span class="drot-menu-lines" aria-hidden="true">' +
+                    '<span></span><span></span><span></span></span>' +
+                  'Menu</button>' +
+                '<button type="button" class="drot-icon-btn" ' +
+                  'data-drot-close-page aria-label="Close OT date">' +
+                  '<svg width="16" height="16" viewBox="0 0 24 24" ' +
+                  'fill="none" stroke="currentColor" stroke-width="2.2" ' +
+                  'stroke-linecap="round" aria-hidden="true">' +
+                  '<path d="M6 6l12 12M18 6L6 18"/></svg></button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="page-pop">' +
+              '<h1 class="drot-title">OT date</h1>' +
+              '<p class="drot-sub">Tap a date to note your OT — ' +
+                '9h or 12h. Yellow is OT set, green is PAYED, ' +
+                'red is Cancel.</p>' +
+            '</div>' +
+            '<section class="drot-summary page-pop page-pop-1" ' +
+              'aria-label="OT summary">' +
+              '<div class="drot-summary-head"><span>Summary</span>' +
+                '<span class="drot-summary-month" ' +
+                  'data-drot-sum-month></span></div>' +
+              '<div class="drot-summary-grid">' +
+                '<div class="drot-sum is-set">' +
+                  '<p class="drot-sum-value" data-drot-sum="days">0</p>' +
+                  '<p class="drot-sum-label">OT days</p></div>' +
+                '<div class="drot-sum">' +
+                  '<p class="drot-sum-value" data-drot-sum="hours">0</p>' +
+                  '<p class="drot-sum-label">Total hours</p></div>' +
+                '<div class="drot-sum is-payed-money">' +
+                  '<p class="drot-sum-value" ' +
+                    'data-drot-sum="payed-cash">$0</p>' +
+                  '<p class="drot-sum-label">PAYED</p></div>' +
+                '<div class="drot-sum is-unpaid">' +
+                  '<p class="drot-sum-value" ' +
+                    'data-drot-sum="unpaid-cash">$0</p>' +
+                  '<p class="drot-sum-label font-khmer" lang="km">' +
+                    'មិនទាន់ទូទាត់</p></div>' +
+                '<div class="drot-sum is-total">' +
+                  '<p class="drot-sum-value" ' +
+                    'data-drot-sum="total-cash">$0</p>' +
+                  '<p class="drot-sum-label">TOTAL</p></div>' +
+              '</div>' +
+              '<p class="drot-cash-note">9h = $15 · 12h = $8 · ' +
+                'Cancel not counted</p>' +
+            '</section>' +
+            '<section class="settings-scale drcal drot-cal ' +
+              'page-pop page-pop-2" aria-label="OT calendar">' +
+              '<div class="drcal-inner">' +
+                '<div class="drcal-head">' +
+                  '<div class="drcal-title-wrap">' +
+                    '<span class="btn-cool drcal-icon" ' +
+                      'aria-hidden="true">' +
+                      '<svg width="19" height="19" viewBox="0 0 24 24" ' +
+                      'fill="none" stroke="currentColor" ' +
+                      'stroke-width="2.2" stroke-linecap="round" ' +
+                      'stroke-linejoin="round"><circle cx="12" cy="12" ' +
+                      'r="9"/><path d="M12 7v5l3 2"/></svg>' +
+                    '</span>' +
+                    '<div><h2 class="drcal-title">OT calendar</h2>' +
+                      '<p class="drcal-sub">Tap a date · Set OT ' +
+                        '9h or 12h</p></div>' +
+                  '</div>' +
+                  '<div class="drcal-controls">' +
+                    '<button type="button" class="drcal-nav" ' +
+                      'data-drot-prev aria-label="Previous month">' +
+                      '<svg width="17" height="17" viewBox="0 0 24 24" ' +
+                      'fill="none" stroke="currentColor" ' +
+                      'stroke-width="2.4" stroke-linecap="round" ' +
+                      'stroke-linejoin="round" aria-hidden="true">' +
+                      '<path d="m15 6-6 6 6 6"/></svg></button>' +
+                    '<p class="drcal-month" data-drot-month ' +
+                      'aria-live="polite"></p>' +
+                    '<button type="button" class="drcal-nav" ' +
+                      'data-drot-next aria-label="Next month">' +
+                      '<svg width="17" height="17" viewBox="0 0 24 24" ' +
+                      'fill="none" stroke="currentColor" ' +
+                      'stroke-width="2.4" stroke-linecap="round" ' +
+                      'stroke-linejoin="round" aria-hidden="true">' +
+                      '<path d="m9 6 6 6-6 6"/></svg></button>' +
+                    '<button type="button" class="btn-cool drcal-today" ' +
+                      'data-drot-today>Today</button>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="drcal-weekdays" aria-hidden="true">' +
+                  '<span>Mon</span><span>Tue</span><span>Wed</span>' +
+                  '<span>Thu</span><span>Fri</span><span>Sat</span>' +
+                  '<span>Sun</span>' +
+                '</div>' +
+                '<div class="drcal-grid" data-drot-grid></div>' +
+                '<div class="drcal-legend">' +
+                  '<span><span class="drot-swatch is-set" ' +
+                    'aria-hidden="true"></span>OT set</span>' +
+                  '<span><span class="drot-swatch is-payed" ' +
+                    'aria-hidden="true"></span>PAYED</span>' +
+                  '<span><span class="drot-swatch is-cancel" ' +
+                    'aria-hidden="true"></span>Cancel</span>' +
+                  '<span><span class="drcal-today-swatch" ' +
+                    'aria-hidden="true"></span>Today</span>' +
+                '</div>' +
+                '<p class="drcal-status" data-drot-status ' +
+                  'role="status" aria-live="polite"></p>' +
+              '</div>' +
+            '</section>' +
+          '</div>';
+        page.addEventListener("click", function (e) {
+          var dayBtn = e.target.closest("[data-drot-day]");
+          if (dayBtn) {
+            openOtPopup(dayBtn.getAttribute("data-drot-day"));
+            return;
+          }
+          if (e.target.closest("[data-drot-close-page]")) {
+            closeOtPage();
+          } else if (e.target.closest("[data-drot-menu-open]")) {
+            var menuBtn = document.querySelector(
+              'button[aria-label="Open menu"]');
+            if (menuBtn) menuBtn.click();
+            else closeOtPage();
+          } else if (e.target.closest("[data-drot-prev]")) {
+            otViewMonth -= 1;
+            if (otViewMonth < 0) { otViewMonth = 11; otViewYear -= 1; }
+            renderOt();
+          } else if (e.target.closest("[data-drot-next]")) {
+            otViewMonth += 1;
+            if (otViewMonth > 11) { otViewMonth = 0; otViewYear += 1; }
+            renderOt();
+          } else if (e.target.closest("[data-drot-today]")) {
+            var now = new Date();
+            otViewYear = now.getFullYear();
+            otViewMonth = now.getMonth();
+            otSelectedKey = dateKey(now);
+            renderOt();
+          } else if (e.target.closest("[data-drot-retry]")) {
+            fetchOt();
+          }
+        });
+        return page;
+      }
+      function openOtPage() {
+        if (otOpen) return;
+        otOpen = true;
+        otMsg = "";
+        document.body.classList.add("drot-open");
+        otPrevOverflow = document.body.style.overflow;
+        document.body.style.overflow = "hidden";
+        otPage = buildOtPage();
+        document.body.appendChild(otPage);
+        otPage.scrollTop = 0;
+        renderOt();
+        fetchOt();
+        var menuBtn = otPage.querySelector("[data-drot-menu-open]");
+        if (menuBtn) menuBtn.focus();
+      }
+      function closeOtPage() {
+        if (!otOpen) return;
+        closeOtPopup(false);
+        otOpen = false;
+        document.body.classList.remove("drot-open");
+        if (otPage && otPage.parentNode) {
+          otPage.parentNode.removeChild(otPage);
+        }
+        otPage = null;
+        document.body.style.overflow = otPrevOverflow;
+      }
+      function otPopupHtml() {
+        var key = otPopupKey;
+        var entry = otEntry(key);
+        var disabled = otBusy ? " disabled" : "";
+        var html =
+          '<div class="menu-backdrop drcal-backdrop" ' +
+            'data-drot-backdrop aria-hidden="true"></div>' +
+          '<section class="drot-panel" role="dialog" ' +
+            'aria-modal="true" aria-label="OT date ' +
+            esc(otDateLabel(key)) + '">' +
+            '<div class="drot-panel-head">' +
+              '<div style="min-width:0">' +
+                '<h2 class="drot-panel-title">' +
+                  esc(otDateLabel(key)) + '</h2>' +
+                '<p class="drot-panel-sub">' +
+                  '<span class="font-khmer" lang="km">' +
+                    esc(khmerDate(key)) + '</span></p>' +
+                (entry
+                  ? '<span class="drot-chip is-' + entry.status + '">' +
+                    OT_LABEL[entry.status] + ' · ' + entry.hours +
+                    'h</span>'
+                  : "") +
+              '</div>' +
+              '<button type="button" class="drcal-close" ' +
+                'data-drot-close aria-label="Close OT date popup">' +
+                '<svg width="16" height="16" viewBox="0 0 24 24" ' +
+                'fill="none" stroke="currentColor" stroke-width="2.2" ' +
+                'stroke-linecap="round" aria-hidden="true">' +
+                '<path d="M5 5l14 14M19 5L5 19"/></svg></button>' +
+            '</div>';
+        if (entry) {
+          html +=
+            '<div class="drot-actions">' +
+              '<button type="button" class="drot-payed" ' +
+                'data-drot-payed' +
+                (otBusy || entry.status === "payed"
+                  ? " disabled" : "") + '>' +
+                (entry.status === "payed" ? "PAYED ✓" : "PAYED") +
+              '</button>' +
+              '<button type="button" class="drot-cancel" ' +
+                'data-drot-cancel' +
+                (otBusy || entry.status === "cancel"
+                  ? " disabled" : "") + '>' +
+                (entry.status === "cancel"
+                  ? "Cancel OT ✓" : "Cancel OT") +
+              '</button>' +
+            '</div>';
+        }
+        if (!entry || entry.status !== "set") {
+          html +=
+            '<div class="drot-set-block">' +
+              '<button type="button" class="btn-cool drot-set" ' +
+                'data-drot-set' + disabled + '>' +
+                (otBusy ? "Saving…" : "Set OT") + '</button>' +
+              '<div class="drot-hours" role="group" ' +
+                'aria-label="OT hours">' +
+                [9, 12].map(function (hours) {
+                  var selected = otPopupHours === hours;
+                  return '<button type="button" class="drot-hour' +
+                    (selected ? " is-selected" : "") + '" ' +
+                    'data-drot-hours="' + hours + '" ' +
+                    'aria-pressed="' + (selected ? "true" : "false") +
+                    '"' + disabled + '>' + hours + 'h</button>';
+                }).join("") +
+              '</div>' +
+              '<p class="drot-hint">' +
+                (entry
+                  ? "Set OT again — tap 9h or 12h, then tap Set OT."
+                  : "Tap 9h or 12h first, then tap Set OT.") +
+              '</p>' +
+            '</div>';
+        }
+        if (otPopupError) {
+          html += '<p class="drot-error" role="alert">' +
+            esc(otPopupError) + '</p>';
+        }
+        html += '</section>';
+        return html;
+      }
+      function renderOtPopup(focusPrimary) {
+        if (!otPopup) return;
+        otPopup.innerHTML = otPopupHtml();
+        if (focusPrimary) {
+          var primary = otPopup.querySelector(
+            "[data-drot-set]:not(:disabled)") ||
+            otPopup.querySelector("[data-drot-payed]:not(:disabled)");
+          if (primary) primary.focus();
+        }
+      }
+      function onOtPopupKeydown(e) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!otBusy) closeOtPopup(true);
+        }
+      }
+      function openOtPopup(key) {
+        if (!key || otBusy) return;
+        otSelectedKey = key;
+        otPopupKey = key;
+        var entry = otEntry(key);
+        otPopupHours = entry ? entry.hours : 9;
+        otPopupError = "";
+        renderOt();
+        closeOtPopup(false);
+        otPopup = document.createElement("div");
+        otPopup.className = "drot-overlay";
+        otPopup.addEventListener("click", function (e) {
+          if (e.target.closest("[data-drot-backdrop]") ||
+              e.target.closest("[data-drot-close]")) {
+            if (!otBusy) closeOtPopup(true);
+            return;
+          }
+          var hourBtn = e.target.closest("[data-drot-hours]");
+          if (hourBtn) {
+            otPopupHours = Number(
+              hourBtn.getAttribute("data-drot-hours"));
+            otPopup.querySelectorAll("[data-drot-hours]")
+              .forEach(function (btn) {
+                var selected = Number(
+                  btn.getAttribute("data-drot-hours")) ===
+                  otPopupHours;
+                btn.classList.toggle("is-selected", selected);
+                btn.setAttribute("aria-pressed",
+                  selected ? "true" : "false");
+              });
+            return;
+          }
+          if (e.target.closest("[data-drot-set]")) saveOt("set");
+          else if (e.target.closest("[data-drot-payed]")) {
+            saveOt("payed");
+          } else if (e.target.closest("[data-drot-cancel]")) {
+            saveOt("cancel");
+          }
+        });
+        document.body.appendChild(otPopup);
+        document.addEventListener("keydown", onOtPopupKeydown, true);
+        renderOtPopup(true);
+      }
+      function closeOtPopup(refocus) {
+        if (!otPopup) return;
+        var popup = otPopup;
+        otPopup = null;
+        document.removeEventListener("keydown", onOtPopupKeydown, true);
+        if (popup.parentNode) popup.parentNode.removeChild(popup);
+        if (refocus && otPage) {
+          var dayBtn = otPage.querySelector(
+            '[data-drot-day="' + otPopupKey + '"]');
+          if (dayBtn) dayBtn.focus();
+        }
+      }
+      function saveOt(status) {
+        if (otBusy || !otPopupKey) return;
+        var key = otPopupKey;
+        var entry = otEntry(key);
+        var hours = status === "set"
+          ? otPopupHours : (entry ? entry.hours : otPopupHours);
+        otBusy = true;
+        otPopupError = "";
+        renderOtPopup(false);
+        callAction("setOtDate", {
+          date: key, hours: hours, status: status
+        }).then(function (data) {
+          otData = (data && data.ot) || otData;
+          otBusy = false;
+          otMsg = OT_LABEL[status] + " · " + otDateLabel(key) +
+            " · " + hours + "h";
+          closeOtPopup(false);
+          renderOt();
+          if (otPage) {
+            var dayBtn = otPage.querySelector(
+              '[data-drot-day="' + key + '"]');
+            if (dayBtn) dayBtn.focus();
+          }
+        }).catch(function (err) {
+          otBusy = false;
+          otPopupError = err && err.message
+            ? err.message : "Could not save that OT date.";
+          renderOtPopup(false);
+        });
+      }
+      function otMenuButtonHtml(active) {
+        return '<span aria-hidden="true" class="flex h-9 w-9 shrink-0 ' +
+          'items-center justify-center rounded-lg border ' +
+          (active
+            ? 'border-[var(--hero-line)] bg-[var(--hero-chip-active)] ' +
+              'text-[var(--hero-pill-text)]'
+            : 'border-[var(--hero-line)] bg-[var(--hero-chip)] ' +
+              'text-[var(--hero-dim)]') + '">' +
+          '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" ' +
+          'stroke="currentColor" stroke-width="2" ' +
+          'stroke-linecap="round" stroke-linejoin="round">' +
+          '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>' +
+          '</svg></span>' +
+          '<span class="min-w-0 flex-1">' +
+            '<span class="font-display block text-[0.9375rem] ' +
+              'font-semibold leading-tight tracking-tight">OT date</span>' +
+            '<span class="mt-px block text-[0.8125rem] leading-tight ' +
+              'text-[var(--hero-dim)]">Overtime · 9h / 12h</span>' +
+          '</span>' +
+          (active
+            ? '<span aria-hidden="true" class="menu-active-dot h-2 w-2 ' +
+              'shrink-0 rounded-full bg-[var(--accent)]"></span>'
+            : '<svg width="16" height="16" viewBox="0 0 24 24" ' +
+              'fill="none" stroke="currentColor" stroke-width="2.2" ' +
+              'stroke-linecap="round" stroke-linejoin="round" ' +
+              'aria-hidden="true" class="shrink-0 ' +
+              'text-[var(--hero-dim)] opacity-60">' +
+              '<path d="m9 6 6 6-6 6"/></svg>');
+      }
+      function ensureMenuOt() {
+        var nav = document.querySelector(
+          'div[role="dialog"][aria-label="Menu"] ' +
+          'nav[aria-label="Main menu"]');
+        if (!nav) return;
+        var buttons = Array.prototype.slice.call(
+          nav.querySelectorAll("button.menu-item"));
+        var myReportBtn = null;
+        var loggedIn = false;
+        buttons.forEach(function (btn) {
+          var text = btn.textContent || "";
+          if (text.indexOf("My report") === 0) myReportBtn = btn;
+          if (text.indexOf("SAVE DOCUMENT") === 0) loggedIn = true;
+        });
+        var existing = nav.querySelector("[data-drot-menu]");
+        if (!loggedIn || !myReportBtn) {
+          if (existing) existing.remove();
+          return;
+        }
+        if (!existing) {
+          existing = document.createElement("button");
+          existing.type = "button";
+          existing.setAttribute("data-drot-menu", "1");
+          existing.style.animationDelay = "280ms";
+          existing.addEventListener("click", function () {
+            var dialog = document.querySelector(
+              'div[role="dialog"][aria-label="Menu"]');
+            if (!otOpen) openOtPage();
+            var closeBtn = dialog && dialog.querySelector(
+              'button[aria-label="Close menu"]');
+            if (closeBtn) closeBtn.click();
+          });
+          nav.insertBefore(existing, myReportBtn.nextSibling);
+        } else if (existing.previousElementSibling !== myReportBtn) {
+          nav.insertBefore(existing, myReportBtn.nextSibling);
+        }
+        var active = otOpen ? "1" : "0";
+        if (existing.getAttribute("data-drot-active") !== active) {
+          existing.setAttribute("data-drot-active", active);
+          existing.className = "menu-item flex w-full items-center " +
+            "gap-3 rounded-xl px-3 py-2.5 text-left " +
+            "text-[var(--hero-text)]" + (otOpen ? " menu-active" : "");
+          if (otOpen) existing.setAttribute("aria-current", "page");
+          else existing.removeAttribute("aria-current");
+          existing.innerHTML = otMenuButtonHtml(otOpen);
+        }
+      }
+      /* Picking any other menu page leaves the OT page. */
+      document.addEventListener("click", function (e) {
+        if (!otOpen) return;
+        var btn = e.target.closest(
+          'div[role="dialog"][aria-label="Menu"] ' +
+          'nav[aria-label="Main menu"] button');
+        if (btn && !btn.hasAttribute("data-drot-menu")) closeOtPage();
+      }, true);
+      document.addEventListener("keydown", function (e) {
+        if (e.key !== "Escape" || !otOpen || otPopup) return;
+        if (document.querySelector(
+            'div[role="dialog"][aria-label="Menu"]')) return;
+        closeOtPage();
+      });
+
+      /* OT calendar lives only on the OT date page: if that page
+         is closed, no OT page/popup node may stay behind on
+         SAVE DOCUMENT, Daily Report, My report, or Welcome. */
+      function ensureOtCleanup() {
+        var pages = document.querySelectorAll(".drot-page");
+        for (var i = 0; i < pages.length; i++) {
+          if (!otOpen || pages[i] !== otPage) pages[i].remove();
+        }
+        if (!otOpen) {
+          var overlays = document.querySelectorAll(".drot-overlay");
+          for (var j = 0; j < overlays.length; j++) {
+            overlays[j].remove();
+          }
+          document.body.classList.remove("drot-open");
+        }
+      }
+      function ensureAll() {
+        ensureGoogleLogin();
+        ensureBuildLine();
+        ensureCalendar();
+        ensureOtCleanup();
+        ensureMenuOt();
+      }
+      ensureAll();
+      /* Watch aria-label too: page switches reuse the same
+         <main> and may only swap its label, which is exactly
+         when the report calendar must leave the page. */
+      new MutationObserver(ensureAll).observe(document.body, {
+        childList: true, subtree: true,
+        attributes: true, attributeFilter: ["aria-label"]
+      });
+      window.setInterval(ensureAll, 10000);
     })();
     </script>
   </body>
