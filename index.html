@@ -40,7 +40,7 @@
      clearing the field and saving restores this default.
      Authorized JavaScript origin: https://rxaweb.github.io */
   var DEFAULT_GOOGLE_CLIENT_ID = "745808561236-5flmg1f1nn58dp624sck0sih9umal3ua.apps.googleusercontent.com";
-  var BUILD_LABEL = "Build 2027-01-01 · Calendar only OT + My report · OT money · OT 9h";
+  var BUILD_LABEL = "Build 2027-01-01 · Calendar only OT + My report · OT money · OT 9h · OT Clear";
 
   function lsParse(key, fallback) {
     try {
@@ -843,6 +843,24 @@
         return { date: date, entry: entry, ot: cleanOt(state.ot) };
       });
     },
+    /* Clear removes OT from this one date only; every other
+       OT date stays. lastDeleteAt marks it as an intentional
+       delete so cloud sync pushes the cleared date (even if it
+       was the only data) instead of pulling the old copy back. */
+    clearOtDate: function (args) {
+      return requireLogin(args.sessionToken).then(function () {
+        var date = String(args.date || "");
+        var probe = {};
+        probe[date] = { hours: 9, status: "set" };
+        if (!cleanOt(probe)[date]) {
+          throw new Error("That date could not be cleared.");
+        }
+        delete state.ot[date];
+        state.lastDeleteAt = Date.now();
+        save();
+        return { date: date, ot: cleanOt(state.ot) };
+      });
+    },
     deleteAllData: function (args) {
       return requireLogin(args.sessionToken).then(function () {
         var deletedReports = state.reports.length;
@@ -1015,7 +1033,8 @@
     addPhotoEntry: 1, deleteMedia: 1, deleteReport: 1,
     deleteAllData: 1, saveDirectDriveClientId: 1,
     recordDirectDriveUpload: 1, startDriveUpload: 1,
-    retryDriveUpload: 1, deleteDriveUpload: 1, setOtDate: 1
+    retryDriveUpload: 1, deleteDriveUpload: 1, setOtDate: 1,
+    clearOtDate: 1
   };
 
   /* ---- Cloud data sync: Google Drive app-data JSON ----
@@ -3645,7 +3664,7 @@ Error generating stack: `+n.message+`
       .drot-menu-lines{display:flex;flex-direction:column;gap:5px}
       .drot-menu-lines span{display:block;height:2px;width:1.25rem;border-radius:9999px;background:var(--text)}
       .drot-icon-btn{display:flex;height:2.75rem;width:2.75rem;flex-shrink:0;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:9999px;background:var(--surface);color:var(--dim);cursor:pointer}
-      .drot-menu-btn:focus-visible,.drot-icon-btn:focus-visible,.drot-hour:focus-visible,.drot-set:focus-visible,.drot-payed:focus-visible,.drot-cancel:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+      .drot-menu-btn:focus-visible,.drot-icon-btn:focus-visible,.drot-hour:focus-visible,.drot-set:focus-visible,.drot-payed:focus-visible,.drot-cancel:focus-visible,.drot-clear:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
       .drot-title{margin-top:2rem;font-family:var(--font-display);font-size:1.875rem;font-weight:800;line-height:1.15;letter-spacing:-.02em}
       .drot-sub{margin-top:.5rem;line-height:1.5;color:var(--dim)}
       .drot-summary{margin-top:1.6rem}
@@ -3680,7 +3699,8 @@ Error generating stack: `+n.message+`
       .drot-swatch.is-payed{border-color:#22c55e;background:color-mix(in srgb,#22c55e 45%,var(--surface))}
       .drot-swatch.is-cancel{border-color:#ef4444;background:color-mix(in srgb,#ef4444 45%,var(--surface))}
       /* OT date popup: Set OT big button, 9h / 12h under it;
-         noted date: PAYED + Cancel OT. */
+         noted date: PAYED + Cancel OT, then Clear (this date
+         only, back to a normal empty date). */
       .drot-overlay{position:fixed;inset:0;z-index:90;display:flex;align-items:center;justify-content:center;padding:1rem;padding-bottom:calc(1rem + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
       .drot-panel{position:relative;width:min(26rem,100%);max-height:88dvh;overflow-y:auto;box-sizing:border-box;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);padding:1.25rem}
       .drot-panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem}
@@ -3693,6 +3713,10 @@ Error generating stack: `+n.message+`
       .drot-cancel{background:linear-gradient(100deg,#f87171 0%,#ef4444 60%,#dc2626 135%);color:#fff;box-shadow:0 12px 26px -14px #ef4444}
       .drot-payed:hover:not(:disabled),.drot-cancel:hover:not(:disabled){filter:brightness(1.07);transform:translateY(-1px)}
       .drot-payed:disabled,.drot-cancel:disabled{opacity:.55;cursor:default}
+      .drot-clear{display:block;width:100%;min-height:3rem;margin-top:.6rem;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit;font-size:1rem;font-weight:800;cursor:pointer;transition:border-color .15s ease,transform .15s ease}
+      .drot-clear:hover:not(:disabled){border-color:var(--danger);color:var(--danger);transform:translateY(-1px)}
+      .drot-clear:disabled{opacity:.55;cursor:default}
+      .drot-clear-hint{margin-top:.45rem;text-align:center;font-size:.8rem;font-weight:600;line-height:1.45;color:var(--dim)}
       .drot-set-block{margin-top:1.15rem}
       .drot-set{display:block;width:100%;min-height:3.4rem;border:0;border-radius:6px;font:inherit;font-size:1.08rem;font-weight:800;cursor:pointer}
       .drot-set:disabled{opacity:.65;cursor:wait}
@@ -3711,8 +3735,8 @@ Error generating stack: `+n.message+`
         .drot-panel{padding:1rem}
       }
       @media (prefers-reduced-motion:reduce){
-        .drot-payed,.drot-cancel,.drot-hour{transition:none}
-        .drot-payed:hover:not(:disabled),.drot-cancel:hover:not(:disabled),.drot-hour:hover:not(:disabled){transform:none}
+        .drot-payed,.drot-cancel,.drot-hour,.drot-clear{transition:none}
+        .drot-payed:hover:not(:disabled),.drot-cancel:hover:not(:disabled),.drot-hour:hover:not(:disabled),.drot-clear:hover:not(:disabled){transform:none}
       }
     </style>
     <script>
@@ -3957,7 +3981,7 @@ Error generating stack: `+n.message+`
           existing.innerHTML =
             '<span class="dr-build-dot" aria-hidden="true"></span>' +
             '<span>' + esc(window.__drBuild ||
-              "Build 2027-01-01 · Calendar only OT + My report · OT money · OT 9h") +
+              "Build 2027-01-01 · Calendar only OT + My report · OT money · OT 9h · OT Clear") +
             '</span>';
         }
         if (existing.parentNode !== container ||
@@ -4471,7 +4495,8 @@ Error generating stack: `+n.message+`
       /* ---------- OT date page (Menu -> OT date) ----------
          Normal date: big Set OT button, 9h / 12h small buttons
          under it — tap the hour, then Set OT (yellow). Noted
-         date: PAYED (green) / Cancel OT (red). Green and red
+         date: PAYED (green) / Cancel OT (red), plus Clear to
+         remove OT from that one date only. Green and red
          dates reopen so the status can change back. Data goes
          through the session-checked actions, so it saves in
          this browser and in the Google Drive cloud file. */
@@ -4842,7 +4867,13 @@ Error generating stack: `+n.message+`
                 (entry.status === "cancel"
                   ? "Cancel OT ✓" : "Cancel OT") +
               '</button>' +
-            '</div>';
+            '</div>' +
+            '<button type="button" class="drot-clear" ' +
+              'data-drot-clear' + disabled +
+              ' aria-label="Clear OT for ' +
+              esc(otDateLabel(key)) + ' only">Clear</button>' +
+            '<p class="drot-clear-hint">' +
+              'Clear removes OT from this date only.</p>';
         }
         if (!entry || entry.status !== "set") {
           html +=
@@ -4929,6 +4960,8 @@ Error generating stack: `+n.message+`
             saveOt("payed");
           } else if (e.target.closest("[data-drot-cancel]")) {
             saveOt("cancel");
+          } else if (e.target.closest("[data-drot-clear]")) {
+            saveOt("clear");
           }
         });
         document.body.appendChild(otPopup);
@@ -4956,13 +4989,18 @@ Error generating stack: `+n.message+`
         otBusy = true;
         otPopupError = "";
         renderOtPopup(false);
-        callAction("setOtDate", {
-          date: key, hours: hours, status: status
-        }).then(function (data) {
+        var request = status === "clear"
+          ? callAction("clearOtDate", { date: key })
+          : callAction("setOtDate", {
+              date: key, hours: hours, status: status
+            });
+        request.then(function (data) {
           otData = (data && data.ot) || otData;
           otBusy = false;
-          otMsg = OT_LABEL[status] + " · " + otDateLabel(key) +
-            " · " + hours + "h";
+          otMsg = status === "clear"
+            ? "Cleared · " + otDateLabel(key)
+            : OT_LABEL[status] + " · " + otDateLabel(key) +
+              " · " + hours + "h";
           closeOtPopup(false);
           renderOt();
           if (otPage) {
@@ -4973,7 +5011,10 @@ Error generating stack: `+n.message+`
         }).catch(function (err) {
           otBusy = false;
           otPopupError = err && err.message
-            ? err.message : "Could not save that OT date.";
+            ? err.message
+            : status === "clear"
+              ? "Could not clear that OT date."
+              : "Could not save that OT date.";
           renderOtPopup(false);
         });
       }
